@@ -37,7 +37,7 @@ umask 077
 
 trap 'printf "\n\033[31mfail\033[0m 第 %s 行执行失败\n" "$LINENO" >&2' ERR
 
-RC_VERSION='1.6.1'
+RC_VERSION='1.7.0'
 
 CONF_DIR='/etc/rc-manager'
 CONF_FILE="${CONF_DIR}/rc.conf"
@@ -58,6 +58,10 @@ SB_BIN='/usr/local/bin/sb'
 SRC_ENGINE_INSTALL='https://raw.githubusercontent.com/G1oow/reality-checker-main/main/install.sh'
 # 上游 install.sh 会把 rcm 快捷指令装到 /usr/local/bin，并在引擎目录留一份副本
 ENGINE_LAUNCHER='/usr/local/bin/rcm'
+
+# fail2ban 模块：面板只维护自己写的 jail 片段，用户自有的 jail / filter 不动
+F2B_JAIL_DIR='/etc/fail2ban/jail.d'
+F2B_JAIL_FILE="${F2B_JAIL_DIR}/rc-sshd.local"
 # 仓库文件地址给两种写法，兼容 RC.sh / rc.sh（raw 路径大小写敏感）
 SELF_URL_CANDIDATES=(
   'https://raw.githubusercontent.com/G1oow/RC/main/rc.sh'
@@ -152,12 +156,12 @@ pause_back() {
 _init_vars() {
   local -A envset=()
   local k
-  for k in SSH_PORT SSH_PUBKEY SSH_PUBKEY_FILE RC_DIR SCAN_LIMIT DRY_RUN BACKUP_ROOT RC_BACKUP_KEEP RC_SSH_AUTO_ROLLBACK_MIN; do
+  for k in SSH_PORT SSH_PUBKEY SSH_PUBKEY_FILE RC_DIR SCAN_LIMIT DRY_RUN BACKUP_ROOT RC_BACKUP_KEEP RC_SSH_AUTO_ROLLBACK_MIN F2B_MAXRETRY F2B_FINDTIME F2B_BANTIME; do
     if [[ -n ${!k:-} ]]; then envset[$k]=${!k}; fi
   done
 
   SSH_PORT='' SSH_PUBKEY='' SSH_PUBKEY_FILE='' RC_DIR='' SCAN_LIMIT='' DRY_RUN='' BACKUP_ROOT=''
-  RC_BACKUP_KEEP='' RC_SSH_AUTO_ROLLBACK_MIN=''
+  RC_BACKUP_KEEP='' RC_SSH_AUTO_ROLLBACK_MIN='' F2B_MAXRETRY='' F2B_FINDTIME='' F2B_BANTIME=''
   # 文件由 conf_set 以 %q 写入，可直接 source
   # shellcheck disable=SC1090
   if [[ -f $CONF_FILE ]]; then . "$CONF_FILE"; fi
@@ -171,6 +175,9 @@ _init_vars() {
   : "${BACKUP_ROOT:=/root/vps-init-backup}"
   : "${RC_BACKUP_KEEP:=10}"
   : "${RC_SSH_AUTO_ROLLBACK_MIN:=0}"
+  : "${F2B_MAXRETRY:=5}"
+  : "${F2B_FINDTIME:=10m}"
+  : "${F2B_BANTIME:=1h}"
   [[ $DRY_RUN == 1 ]] || DRY_RUN=0
 }
 
@@ -503,10 +510,11 @@ ssh_port_summary() {
 status_brief() {
   printf '  系统: %s  |  SSH 端口: %s  |  密码登录: %s\n' "$(os_name)" "$(ssh_port_summary)" "$(ssh_password_auth)"
   printf '  公钥: %s 条  |  ufw: %s  |  拥塞控制: %s\n' "$(auth_key_count)" "$(ufw_state)" "$(tcp_cc_label)"
-  printf '  引擎: %s  |  tcpfit: %s  |  sb: %s' \
+  printf '  引擎: %s  |  tcpfit: %s  |  sb: %s\n' \
     "$(tool_state "${RC_DIR}/reality-checker-main")" \
     "$(command -v tcpfit >/dev/null 2>&1 && printf '已安装' || printf '未安装')" \
     "$(command -v sb >/dev/null 2>&1 && printf '已安装' || printf '未安装')"
+  printf '  时区: %s  |  fail2ban: %s' "$(tz_current)" "$(f2b_state)"
 }
 
 status_full() {
@@ -518,12 +526,14 @@ status_full() {
   printf '  系统            : %s\n' "$(os_name)"
   printf '  内核            : %s\n' "$(uname -r 2>/dev/null || printf '未知')"
   printf '  init 系统       : %s\n' "$(init_system)"
+  printf '  时区            : %s（%s）\n' "$(tz_current)" "$(date '+%F %T %Z %z')"
   printf '  ssh.socket      : %s\n' "$(ssh_socket_state)"
   printf '  SSH 生效端口    : %s\n' "$(ssh_port_summary)"
   printf '  密码登录        : %s\n' "$(ssh_password_auth)"
   [[ -n $SSHD_PROBE_ERR ]] && printf '  sshd -T 失败    : %s\n' "$SSHD_PROBE_ERR"
   printf '  公钥条数        : %s\n' "$(auth_key_count)"
   printf '  ufw             : %s\n' "$(ufw_state)"
+  printf '  fail2ban        : %s\n' "$(f2b_state)"
   printf '  TCP 拥塞控制    : %s\n' "$(tcp_cc_label)"
   printf '  出口 IP         : %s\n' "${ip:-探测失败}"
   printf '  引擎            : %s (%s)\n' "$(tool_state "${RC_DIR}/reality-checker-main")" "$RC_DIR"
@@ -687,6 +697,60 @@ purge_package() { # NAME
     apk) run apk del "$name" ;;
     dnf) run dnf remove -y "$name" ;;
     yum) run yum remove -y "$name" ;;
+  esac
+}
+
+# 通用装包：已装时 apt/apk 自身幂等；DRY_RUN 下只打印
+install_package() { # PKG...
+  local pm
+  pm="$(pkg_manager)" || { warn "未识别包管理器，请手动安装：$*"; return 1; }
+  case $pm in
+    apt-get)
+      run env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" && return 0
+      [[ $DRY_RUN == 1 ]] && return 0
+      warn '安装失败，更新软件源后重试一次'
+      run env DEBIAN_FRONTEND=noninteractive apt-get update -qq || return 1
+      run env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"
+      ;;
+    apk) run apk add --no-cache "$@" ;;
+    dnf) run dnf install -y "$@" ;;
+    yum) run yum install -y "$@" ;;
+  esac
+}
+
+# 服务启停统一入口：systemd / openrc / sysv 三路（fail2ban 与 cron 共用）
+svc_action() { # ACTION SERVICE   ACTION: start|restart|reload|is-active
+  local action=$1 svc=$2 init
+  init="$(init_system)"
+  case $init in
+    systemd)
+      case $action in
+        start) run systemctl enable --now "$svc" ;;
+        restart) run systemctl restart "$svc" ;;
+        reload) run systemctl reload-or-restart "$svc" ;;
+        is-active) systemctl is-active --quiet "$svc" ;;
+        *) warn "未知服务动作：$action"; return 1 ;;
+      esac
+      ;;
+    openrc)
+      case $action in
+        start) run rc-update add "$svc" default && run rc-service "$svc" start ;;
+        restart) run rc-service "$svc" restart ;;
+        reload) run rc-service "$svc" reload ;;
+        is-active) rc-service "$svc" status >/dev/null 2>&1 ;;
+        *) warn "未知服务动作：$action"; return 1 ;;
+      esac
+      ;;
+    *)
+      [[ -x /etc/init.d/$svc ]] || { warn "未找到服务脚本：/etc/init.d/$svc"; return 1; }
+      case $action in
+        start) run update-rc.d "$svc" defaults && run /etc/init.d/"$svc" start ;;
+        restart) run /etc/init.d/"$svc" restart ;;
+        reload) run /etc/init.d/"$svc" reload ;;
+        is-active) /etc/init.d/"$svc" status >/dev/null 2>&1 ;;
+        *) warn "未知服务动作：$action"; return 1 ;;
+      esac
+      ;;
   esac
 }
 
@@ -854,14 +918,16 @@ menu_modules() {
     printf '  2) tcpfit          : %s\n' "$(tcpfit_state)"
     printf '  3) iperf3          : %s\n' "$(iperf3_state)"
     printf '  4) rc 配置与日志   : %s\n' "$( [[ -d $CONF_DIR ]] && printf '已存在（%s）' "$CONF_DIR" || printf '未创建')"
+    printf '  5) fail2ban        : %s\n' "$(f2b_state)"
     printf '  0) 返回\n\n'
-    printf '  请选择 [0-4]: '
+    printf '  请选择 [0-5]: '
     choice="$(read_ans 0)"
     case $choice in
       1) uninstall_engine || true ;;
       2) uninstall_tcpfit || true ;;
       3) uninstall_iperf3 || true ;;
       4) uninstall_conf || true ;;
+      5) uninstall_fail2ban || true ;;
       0) return 0 ;;
       *) warn "无效输入：$choice" ;;
     esac
@@ -888,6 +954,7 @@ uninstall() {
   - /root/rc-backup 下的资产库备份
   - tcpfit 调优存档 /var/lib/tcpfit（默认保留）
   - sing-box 面板 /usr/local/bin/sb 及其 sing-box / Xray 配置（由 sb 菜单 [17] 卸载脚本自行清理，rc 不代为删除）
+  - fail2ban：$(f2b_state)（默认保留；需要时走「17) 模块单独卸载」或 rc uninstall fail2ban）
 
 EOF
   printf '    确认全部卸载？[y/N]: '
@@ -1940,6 +2007,353 @@ rollback() {
   log_record 'rollback'
   return $rc
 }
+# ---------------------------------------------------------------- 系统时区（菜单 14）
+
+# 常用时区短名单，其余走手输，避免解析 zone.tab 的长交互
+TZ_COMMON=(
+  'Asia/Shanghai|中国标准时间（北京）'
+  'Asia/Hong_Kong|香港'
+  'Asia/Taipei|台北'
+  'Asia/Tokyo|日本'
+  'Asia/Seoul|韩国'
+  'Asia/Singapore|新加坡'
+  'Asia/Bangkok|泰国'
+  'Asia/Kolkata|印度'
+  'Europe/London|英国'
+  'Europe/Berlin|德国'
+  'Europe/Moscow|莫斯科'
+  'America/New_York|美东'
+  'America/Los_Angeles|美西'
+  'UTC|协调世界时'
+)
+ZONEINFO_DIR='/usr/share/zoneinfo'
+
+tz_current() {
+  local tz=''
+  if command -v timedatectl >/dev/null 2>&1; then
+    tz="$(timedatectl show -p Timezone --value 2>/dev/null | tr -d '[:space:]' || true)"
+  fi
+  if [[ -z $tz && -r /etc/timezone ]]; then
+    tz="$(head -n1 /etc/timezone 2>/dev/null | tr -d '[:space:]')"
+  fi
+  if [[ -z $tz && -L /etc/localtime ]]; then
+    tz="$(readlink /etc/localtime 2>/dev/null || true)"
+    tz="${tz#*zoneinfo/}"
+  fi
+  printf '%s' "${tz:-未知}"
+}
+
+tz_valid() { # TZ
+  local tz=$1
+  [[ $tz =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ ]] || return 1
+  [[ -f "${ZONEINFO_DIR}/${tz}" ]]
+}
+
+# systemd 走 timedatectl，其余写 /etc/localtime + /etc/timezone；不碰 hwclock（VPS 无可用 RTC）
+tz_apply() { # TZ
+  local tz=$1
+  if [[ $DRY_RUN == 1 ]]; then
+    printf '    [dry] 切换时区到 %s（timedatectl，或 /etc/localtime + /etc/timezone）\n' "$tz"
+    return 0
+  fi
+  if command -v timedatectl >/dev/null 2>&1 && [[ $(init_system) == systemd ]]; then
+    if timedatectl set-timezone "$tz"; then return 0; fi
+    warn 'timedatectl 设置失败，改走 /etc/localtime'
+  fi
+  ln -sf "${ZONEINFO_DIR}/${tz}" /etc/localtime || return 1
+  printf '%s\n' "$tz" >/etc/timezone 2>/dev/null || warn '写入 /etc/timezone 失败'
+}
+
+menu_timezone() {
+  local cur choice i tz entry cs
+  need_root
+  step '系统时区'
+  cur="$(tz_current)"
+  printf '    当前时区: %s\n' "$cur"
+  printf '    当前时间: %s\n' "$(date '+%F %T %Z (%z)')"
+
+  if [[ ! -d $ZONEINFO_DIR ]]; then
+    warn "缺少 $ZONEINFO_DIR（Alpine 等精简系统需先装 tzdata）"
+    printf '    现在安装 tzdata？[Y/n]: '
+    case "$(read_ans y)" in
+      n | N | no | NO) printf '    已取消\n'; return 0 ;;
+      *) install_package tzdata || { warn 'tzdata 安装失败，无法修改时区'; return 1; } ;;
+    esac
+  fi
+
+  printf '\n'
+  i=0
+  for entry in "${TZ_COMMON[@]}"; do
+    i=$((i + 1))
+    printf '   %2d) %-18s %s\n' "$i" "${entry%%|*}" "${entry#*|}"
+  done
+  printf '   %2d) 手动输入 IANA 名称（如 Asia/Dubai）\n' "$((i + 1))"
+  printf '    0) 返回\n\n'
+  printf '  请选择 [0-%d]: ' "$((i + 1))"
+  choice="$(read_ans 0)"
+
+  case $choice in
+    0 | '') return 0 ;;
+  esac
+  if [[ $choice =~ ^[0-9]+$ ]] && ((choice >= 1 && choice <= i)); then
+    tz="${TZ_COMMON[choice - 1]}"
+    tz="${tz%%|*}"
+  elif [[ $choice =~ ^[0-9]+$ ]] && ((choice == i + 1)); then
+    printf '    时区名（IANA，如 Europe/Zurich）: '
+    tz="$(read_ans '')"
+  else
+    warn "无效输入：$choice"
+    return 1
+  fi
+  tz="${tz%/}"
+  [[ -n $tz ]] || { warn '时区名为空'; return 1; }
+  if ! tz_valid "$tz"; then
+    warn "无效时区：$tz（$ZONEINFO_DIR 下没有这个文件）"
+    return 1
+  fi
+
+  log_record "tz: ${cur} -> ${tz}"
+  tz_apply "$tz" || { warn '时区切换失败'; return 1; }
+  if [[ $DRY_RUN == 1 ]]; then
+    ok "已模拟切换到 $tz"
+  else
+    ok "已切换到 $tz（$(date '+%F %T %Z (%z)')）"
+  fi
+  printf '    注意：已在跑的常驻服务不会自动跟随，cron / 定时任务 / 长驻应用需重启才生效\n'
+  printf '    现在重启 cron？[y/N]: '
+  case "$(read_ans n)" in
+    y | Y | yes | YES)
+      cs=cron
+      [[ $(init_system) == openrc ]] && cs=crond
+      svc_action restart "$cs" || warn 'cron 重启失败，可稍后手动重启'
+      ;;
+    *) printf '    已跳过\n' ;;
+  esac
+}
+
+# ---------------------------------------------------------------- fail2ban（菜单 15）
+
+F2B_SVC='fail2ban'
+
+f2b_installed() { command -v fail2ban-client >/dev/null 2>&1; }
+
+f2b_running() {
+  f2b_installed || return 1
+  case "$(init_system)" in
+    systemd) systemctl is-active --quiet "$F2B_SVC" ;;
+    openrc) rc-service "$F2B_SVC" status >/dev/null 2>&1 ;;
+    *) [[ -x /etc/init.d/$F2B_SVC ]] && /etc/init.d/"$F2B_SVC" status >/dev/null 2>&1 ;;
+  esac
+}
+
+f2b_state() {
+  if ! f2b_installed; then printf '未安装'; return 0; fi
+  if f2b_running; then printf '已安装（运行中）'; else printf '已安装（未运行）'; fi
+}
+
+# jail 的 port 跟面板当前全部 SSH 端口走，改过端口也不会漏
+f2b_ports() {
+  local p
+  p="$(ssh_port_summary 2>/dev/null || true)"
+  [[ -n $p ]] || p="$(effective_ssh_port)"
+  printf '%s' "${p// /,}"
+}
+
+# 白名单 = 回环 + 当前 SSH 登录来源 IP（取不到就不加），避免改完把自己封在门外
+f2b_ignoreip() {
+  local list='127.0.0.1/8 ::1' src=''
+  [[ -n ${SSH_CONNECTION:-} ]] && src="${SSH_CONNECTION%% *}"
+  if [[ -n $src && $src != 127.0.0.1 && $src != ::1 ]]; then list="$list $src"; fi
+  printf '%s' "$list"
+}
+
+# Debian 13 minimal 没有 rsyslog，/var/log/auth.log 不存在，systemd 机器必须显式 backend=systemd
+f2b_log_lines() {
+  if [[ $(init_system) == systemd ]]; then
+    printf 'backend = systemd\n'
+    if command -v firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then
+      printf 'banaction = firewalld\n'
+    fi
+  else
+    printf 'backend = auto\n'
+    if [[ -f /var/log/messages ]]; then printf 'logpath = /var/log/messages\n'; fi
+  fi
+}
+
+f2b_write_jail() {
+  local ports ignore
+  ports="$(f2b_ports)"
+  ignore="$(f2b_ignoreip)"
+  if [[ $DRY_RUN == 1 ]]; then
+    printf '    [dry] 写入 %s（port=%s ignoreip=%s maxretry=%s findtime=%s bantime=%s）\n' \
+      "$F2B_JAIL_FILE" "$ports" "$ignore" "$F2B_MAXRETRY" "$F2B_FINDTIME" "$F2B_BANTIME"
+    return 0
+  fi
+  run install -d -m 755 "$F2B_JAIL_DIR" || return 1
+  # 不往 $BACKUP_ROOT 丢备份：那是 SSH 回滚专用目录，且 prune_backups 不认这个文件名
+  if [[ -f $F2B_JAIL_FILE ]]; then
+    log_record "fail2ban jail 覆盖：旧 port=$(sed -n 's/^port = //p' "$F2B_JAIL_FILE" | head -n1)"
+  fi
+  {
+    printf '# 由 rc 面板生成于 %s；改配置请走面板 fail2ban 菜单，重装会覆盖本文件。\n' "$(date '+%F %T')"
+    printf '[sshd]\n'
+    printf 'enabled = true\n'
+    printf 'filter = sshd\n'
+    printf 'port = %s\n' "$ports"
+    f2b_log_lines
+    printf 'maxretry = %s\n' "$F2B_MAXRETRY"
+    printf 'findtime = %s\n' "$F2B_FINDTIME"
+    printf 'bantime = %s\n' "$F2B_BANTIME"
+    printf 'ignoreip = %s\n' "$ignore"
+  } >"$F2B_JAIL_FILE"
+  chmod 644 "$F2B_JAIL_FILE" 2>/dev/null || true
+}
+
+f2b_start() {
+  case "$(init_system)" in
+    systemd) run systemctl enable "$F2B_SVC" && run systemctl restart "$F2B_SVC" ;;
+    openrc) run rc-update add "$F2B_SVC" default && run rc-service "$F2B_SVC" restart ;;
+    *) run update-rc.d "$F2B_SVC" defaults && run /etc/init.d/"$F2B_SVC" restart ;;
+  esac
+}
+
+# 优先 reload：restart 会把当前封禁表清空
+f2b_apply() {
+  if [[ $DRY_RUN != 1 ]] && f2b_running; then
+    fail2ban-client reload || f2b_start
+  else
+    f2b_start
+  fi
+}
+
+f2b_install() {
+  local pkgs=(fail2ban)
+  need_root
+  step '安装 / 重配 fail2ban'
+  if [[ $(init_system) == systemd ]]; then
+    # systemd 后端靠 python3-systemd，Debian 只把它列在 Recommends
+    pkgs+=(python3-systemd)
+  fi
+  install_package "${pkgs[@]}" || { warn 'fail2ban 安装失败'; return 1; }
+  f2b_write_jail || return 1
+  f2b_apply || true
+  if [[ $DRY_RUN != 1 ]] && ! f2b_running; then
+    warn "fail2ban 没跑起来，查 journalctl -u $F2B_SVC，或看 $F2B_JAIL_FILE"
+  fi
+  ok "fail2ban 已就绪（sshd jail，端口 $(f2b_ports)）"
+  log_record "fail2ban install port=$(f2b_ports)"
+}
+
+f2b_status() {
+  step 'fail2ban 状态'
+  if ! f2b_installed; then
+    printf '  未安装（在菜单 15 里选 1 安装）\n'
+    return 0
+  fi
+  printf '  服务      : %s\n' "$(f2b_state)"
+  printf '  jail 片段 : %s\n' "$( [[ -f $F2B_JAIL_FILE ]] && printf '%s' "$F2B_JAIL_FILE" || printf '未写入')"
+  printf '  SSH 端口  : %s\n' "$(f2b_ports)"
+  printf '  白名单    : %s\n' "$(f2b_ignoreip)"
+  printf '  阈值      : maxretry %s / findtime %s / bantime %s\n' "$F2B_MAXRETRY" "$F2B_FINDTIME" "$F2B_BANTIME"
+  if ! f2b_running; then
+    warn '服务未运行，下面读不到实时状态'
+    return 0
+  fi
+  printf '\n'
+  fail2ban-client status 2>/dev/null || warn '读取 jail 列表失败'
+  printf '\n'
+  fail2ban-client status sshd 2>/dev/null || warn 'sshd jail 还没就绪'
+}
+
+f2b_unban() {
+  local ip
+  need_root
+  if [[ $DRY_RUN != 1 ]] && ! f2b_running; then
+    warn 'fail2ban 未运行，无法解封'
+    return 1
+  fi
+  step '解封 IP'
+  if [[ $DRY_RUN != 1 ]]; then
+    fail2ban-client status sshd 2>/dev/null | grep -F 'Banned IP list' || true
+  fi
+  printf '    要解封的 IP（回车取消）: '
+  ip="$(read_ans '')"
+  [[ -n $ip ]] || { printf '    已取消\n'; return 0; }
+  if [[ ! $ip =~ ^[0-9a-fA-F:.]+$ ]]; then
+    warn "看着不像 IP：$ip"
+    return 1
+  fi
+  run fail2ban-client set sshd unbanip "$ip" || { warn "解封失败：$ip"; return 1; }
+  ok "已解封 $ip"
+  log_record "fail2ban unban $ip"
+}
+
+f2b_tune() {
+  local v
+  step '调整 fail2ban 阈值'
+  printf '    maxretry（失败几次封禁）[%s]: ' "$F2B_MAXRETRY"
+  v="$(read_ans "$F2B_MAXRETRY")"
+  if [[ $v =~ ^[0-9]+$ ]] && ((v > 0)); then F2B_MAXRETRY="$v"; conf_set F2B_MAXRETRY "$v"; else warn "无效：$v"; fi
+
+  printf '    findtime（统计窗口，如 10m）[%s]: ' "$F2B_FINDTIME"
+  v="$(read_ans "$F2B_FINDTIME")"
+  if [[ $v =~ ^[0-9]+[smhd]?$ ]]; then F2B_FINDTIME="$v"; conf_set F2B_FINDTIME "$v"; else warn "无效：$v"; fi
+
+  printf '    bantime（封禁时长，-1 永久）[%s]: ' "$F2B_BANTIME"
+  v="$(read_ans "$F2B_BANTIME")"
+  if [[ $v == -1 || $v =~ ^[0-9]+[smhd]?$ ]]; then F2B_BANTIME="$v"; conf_set F2B_BANTIME "$v"; else warn "无效：$v"; fi
+
+  f2b_write_jail || return 1
+  f2b_apply || true
+  ok "已更新：maxretry $F2B_MAXRETRY / findtime $F2B_FINDTIME / bantime $F2B_BANTIME"
+}
+
+uninstall_fail2ban() {
+  need_root
+  step '卸载 fail2ban'
+  if ! f2b_installed; then ok 'fail2ban 未安装，跳过'; return 0; fi
+  printf '    注意：purge 会连 /etc/fail2ban 一起删（含你自有的 jail / filter 与封禁记录）\n'
+  printf '    确认卸载？[y/N]: '
+  case "$(read_ans n)" in
+    y | Y | yes | YES) ;;
+    *) printf '    已取消\n'; return 0 ;;
+  esac
+  if [[ -f $F2B_JAIL_FILE ]]; then
+    run rm -f "$F2B_JAIL_FILE"
+    ok "已删除面板 jail 片段：$F2B_JAIL_FILE"
+  fi
+  purge_package fail2ban || return 1
+  ok 'fail2ban 已卸载'
+  log_record 'fail2ban uninstalled'
+}
+
+menu_fail2ban() {
+  local choice
+  need_root
+  while true; do
+    step 'fail2ban'
+    printf '  状态: %s\n' "$(f2b_state)"
+    printf '  1) 安装 / 重配 sshd jail\n'
+    printf '  2) 查看状态与封禁列表\n'
+    printf '  3) 解封 IP\n'
+    printf '  4) 调整阈值（maxretry / findtime / bantime）\n'
+    printf '  5) 卸载 fail2ban\n'
+    printf '  0) 返回\n\n'
+    printf '  请选择 [0-5]: '
+    choice="$(read_ans 0)"
+    case $choice in
+      1) f2b_install || true ;;
+      2) f2b_status ;;
+      3) f2b_unban || true ;;
+      4) f2b_tune || true ;;
+      5) uninstall_fail2ban || true ;;
+      0) return 0 ;;
+      *) warn "无效输入：$choice" ;;
+    esac
+    [[ $choice == 0 ]] || pause_back
+  done
+}
+
 
 # ---------------------------------------------------------------- 设置
 
@@ -2073,13 +2487,15 @@ BANNER
   printf '\033[36m【维护】\033[0m\n'
   printf '   11) 默认设置            12) 更新 rc\n'
   printf '   13) 查看执行日志\n\n'
+  printf '\033[36m【系统与服务】\033[0m\n'
+  printf '   14) 系统时区            15) fail2ban\n\n'
   printf '\033[36m【危险】\033[0m\n'
-  printf '   14) 卸载 rc（含引擎/tcpfit）\n'
-  printf '   15) 模块单独卸载\n'
-  printf '   16) 查看当前 SSH 端口\n\n'
+  printf '   16) 卸载 rc（含引擎/tcpfit）\n'
+  printf '   17) 模块单独卸载\n'
+  printf '   18) 查看当前 SSH 端口\n\n'
   printf '  ─────────────────────────────────────────\n'
   printf '    0) 退出\n\n'
-  printf '  请选择 [0-16]: '
+  printf '  请选择 [0-18]: '
 }
 
 act_port_only() {
@@ -2109,9 +2525,11 @@ menu_main() {
       11) menu_settings ;;
       12) update_self --restart || true ;; # 更新成功后 exec 新脚本，避免回到旧面板
       13) view_log ;;
-      14) uninstall || true ;;
-      15) menu_modules ;;
-      16) ssh_ports_manage || true ;;
+      14) menu_timezone || true ;;
+      15) menu_fail2ban ;;
+      16) uninstall || true ;;
+      17) menu_modules ;;
+      18) ssh_ports_manage || true ;;
       0) exit 0 ;;
       *) warn "无效输入：$choice" ;;
     esac
@@ -2142,7 +2560,7 @@ rc —— RC：VPS 聚合运维面板
   rollback-cancel  取消排定的 SSH 自动回滚
   install-self 安装/修复到 /usr/local/bin/rc
   update       更新 rc 自身
-  uninstall [all|engine|tcpfit|iperf3|conf]
+  uninstall [all|engine|tcpfit|iperf3|fail2ban|conf]
                卸载：默认删除面板 + 已装引擎 + tcpfit + iperf3；
                带模块名时只卸载该模块
                卸 tcpfit 前会问是否回滚内核调优，默认保留（保留时 tcpfit 不删）
@@ -2194,10 +2612,11 @@ main() {
         engine) need_root; uninstall_engine ;;
         tcpfit) need_root; uninstall_tcpfit ;;
         iperf3) need_root; uninstall_iperf3 ;;
+        fail2ban) need_root; uninstall_fail2ban ;;
         conf) need_root; uninstall_conf ;;
         *)
           usage
-          printf '\n未知模块：%s（可选 all / engine / tcpfit / iperf3 / conf）\n' "${2:-}" >&2
+          printf '\n未知模块：%s（可选 all / engine / tcpfit / iperf3 / fail2ban / conf）\n' "${2:-}" >&2
           exit 1
           ;;
       esac

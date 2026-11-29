@@ -32,11 +32,12 @@ Running `rc` drops you on this screen: a banner, three status lines (OS, SSH por
  |  _ <| |___
  |_| \_\____|  VPS 聚合面板
 
-  rc v1.6.1   (实机执行)
+  rc v1.7.0   (实机执行)
 
   系统: Debian GNU/Linux 13  |  SSH 端口: 30000  |  密码登录: no
   公钥: 1 条  |  ufw: 已启用  |  拥塞控制: BBRv3
   引擎: 已安装  |  tcpfit: 已安装  |  sb: 已安装
+  时区: Asia/Shanghai  |  fail2ban: 已安装（运行中）
 
 【SSH 加固】
     1) 写入公钥+改端口      2) 只改端口
@@ -54,15 +55,18 @@ Running `rc` drops you on this screen: a banner, three status lines (OS, SSH por
    11) 默认设置            12) 更新 rc
    13) 查看执行日志
 
+【系统与服务】
+   14) 系统时区            15) fail2ban
+
 【危险】
-   14) 卸载 rc（含引擎/tcpfit）
-   15) 模块单独卸载
-   16) 查看当前 SSH 端口
+   16) 卸载 rc（含引擎/tcpfit）
+   17) 模块单独卸载
+   18) 查看当前 SSH 端口
 
   ─────────────────────────────────────────
     0) 退出
 
-  请选择 [0-16]:
+  请选择 [0-18]:
 ```
 
 ## What the panel does
@@ -76,9 +80,11 @@ Running `rc` drops you on this screen: a banner, three status lines (OS, SSH por
 | Target selection | `9` REALITY target scan | Asks every run which family to scan (IPv4 / IPv6 / dual stack — the previous choice is never reused), drives the engine across the ASN's prefixes, and falls back to other ASNs in the same country when the same ASN yields too few targets |
 | Target selection | `10` reinstall engine | Reinstalls the engine into `RC_DIR` when it is missing or broken |
 | Maintenance | `11` defaults / `12` update rc / `13` view log | Edit SSH port, key, scan directory, scan limit, backup retention and SSH auto-rollback; self-update the panel and reload straight into the new version (no bounce back to the old menu); read `/var/log/rc-manager.log` |
-| Danger | `14` uninstall rc | Removes `rc`, the `RC` symlink, the engine directory, tcpfit (including iperf3), `/etc/rc-manager` and the log; SSH changes, backups, the asset-database backup and `/usr/local/bin/sb` stay (the sb menu uninstalls itself). Before uninstalling tcpfit the panel asks whether to roll back the kernel tuning — the default is **no rollback** (choosing to keep the tuning keeps both tcpfit and iperf3) |
-| Danger | `15` uninstall a single module | Remove just one: scanning engine / tcpfit / iperf3 / rc config and log |
-| Danger | `16` port switch | Lists the configured SSH ports with their listen state, can re-enable a closed port or close one of them, and refuses to close the only SSH port |
+| System & services | `14` system timezone | Offers 14 common zones plus a free-text IANA name, validated against `/usr/share/zoneinfo` before switching; uses `timedatectl` on systemd and `/etc/localtime` + `/etc/timezone` on Alpine / OpenRC, and never touches the hardware clock. The previous zone goes to the log, and cron is restarted only if you say yes — already running processes do not follow the change |
+| System & services | `15` fail2ban | Installs fail2ban and writes `/etc/fail2ban/jail.d/rc-sshd.local`: `port` follows every SSH port the panel tracks, `ignoreip` automatically includes the IP you are logged in from (no self-lockout), thresholds default to `maxretry 5 / findtime 10m / bantime 1h`. systemd hosts use `backend = systemd` (Debian 13 minimal has no `/var/log/auth.log`) and `banaction` is only overridden when firewalld is running. Read the ban list, unban an IP, tune thresholds, uninstall |
+| Danger | `16` uninstall rc | Removes `rc`, the `RC` symlink, the engine directory, tcpfit (including iperf3), `/etc/rc-manager` and the log; SSH changes, backups, the asset-database backup, `/usr/local/bin/sb` (the sb menu uninstalls itself) and fail2ban (use "uninstall a single module" for that) stay. Before uninstalling tcpfit the panel asks whether to roll back the kernel tuning — the default is **no rollback** (choosing to keep the tuning keeps both tcpfit and iperf3) |
+| Danger | `17` uninstall a single module | Remove just one: scanning engine / tcpfit / iperf3 / rc config and log / fail2ban |
+| Danger | `18` port switch | Lists the configured SSH ports with their listen state, can re-enable a closed port or close one of them, and refuses to close the only SSH port |
 
 The panel changes system state: with `DRY_RUN=1` every action is printed instead of executed, which is the recommended way to try it first.
 
@@ -107,13 +113,13 @@ Every menu action has a non-interactive subcommand for scripting:
 | `rc tune` | TCP tuning (tcpfit) |
 | `rc sb` | Install the sing-box panel (singbox-lite) and open its menu |
 | `rc reality` | REALITY camouflage target selection |
-| `rc status` | Show OS, SSH ports, ufw, TCP congestion control, engine, tcpfit and sb status |
+| `rc status` | Show OS, timezone, SSH ports, ufw, fail2ban, TCP congestion control, engine, tcpfit and sb status |
 | `rc rollback` | Roll back the SSH configuration (`--yes` skips the prompt; restores `/etc/ssh` and the socket drop-in) |
 | `rc rollback-cancel` | Cancel a scheduled SSH auto-rollback |
 | `rc install-self` | Install or repair the panel at `/usr/local/bin/rc` |
 | `rc update` | Update the panel itself (non-interactive; re-run `rc` afterwards to enter the new version) |
 | `rc uninstall` | Uninstall the panel plus the installed engine, tcpfit and iperf3 |
-| `rc uninstall engine\|tcpfit\|iperf3\|conf` | Uninstall one module only |
+| `rc uninstall engine\|tcpfit\|iperf3\|fail2ban\|conf` | Uninstall one module only |
 | `rc help` | Show help |
 
 Legacy arguments `0` / `0b` / `1` / `2` / `3` / `4` still work and map to the subcommands above (`5` is the same as `rc sb`). `rc ssh` and `rc ssh-ports` snapshot `/etc/ssh` (plus the socket drop-in in socket mode) before changing ports, and restore that snapshot when validation, reload or the post-change listener check fails. The `vps-init.sh` file at the repository root is only a compatibility shim that forwards to `rc.sh`.
@@ -175,6 +181,7 @@ Panel settings persist in `/etc/rc-manager/rc.conf` (0600); environment variable
 | `BACKUP_ROOT` | `/root/vps-init-backup` | SSH configuration backup directory |
 | `RC_BACKUP_KEEP` | `10` | How many backups of each kind are kept |
 | `RC_SSH_AUTO_ROLLBACK_MIN` | `0` | Auto-roll back the SSH change after N minutes (`0` = off; needs `systemd-run` or `at`) |
+| `F2B_MAXRETRY` / `F2B_FINDTIME` / `F2B_BANTIME` | `5` / `10m` / `1h` | fail2ban sshd jail thresholds: failures / observation window / ban time |
 
 The engine's `config.yaml` is independent of the panel; the keys that matter most:
 
