@@ -700,6 +700,18 @@ purge_package() { # NAME
   esac
 }
 
+# 按包名卸载：包名与命令名不一致时用（如 fail2ban 的命令叫 fail2ban-client）
+purge_package_name() { # PKG
+  local name=$1 pm
+  pm="$(pkg_manager)" || { warn "未识别包管理器，请手动卸载 $name"; return 1; }
+  case $pm in
+    apt-get) run env DEBIAN_FRONTEND=noninteractive apt-get purge -y "$name" ;;
+    apk) run apk del "$name" ;;
+    dnf) run dnf remove -y "$name" ;;
+    yum) run yum remove -y "$name" ;;
+  esac
+}
+
 # 通用装包：已装时 apt/apk 自身幂等；DRY_RUN 下只打印
 install_package() { # PKG...
   local pm
@@ -2085,7 +2097,7 @@ menu_timezone() {
   i=0
   for entry in "${TZ_COMMON[@]}"; do
     i=$((i + 1))
-    printf '   %2d) %-18s %s\n' "$i" "${entry%%|*}" "${entry#*|}"
+    printf '   %2d) %-20s %s\n' "$i" "${entry%%|*}" "${entry#*|}"
   done
   printf '   %2d) 手动输入 IANA 名称（如 Asia/Dubai）\n' "$((i + 1))"
   printf '    0) 返回\n\n'
@@ -2240,7 +2252,11 @@ f2b_install() {
   if [[ $DRY_RUN != 1 ]] && ! f2b_running; then
     warn "fail2ban 没跑起来，查 journalctl -u $F2B_SVC，或看 $F2B_JAIL_FILE"
   fi
-  ok "fail2ban 已就绪（sshd jail，端口 $(f2b_ports)）"
+  if [[ $DRY_RUN == 1 ]]; then
+    ok "已模拟安装 fail2ban（sshd jail，端口 $(f2b_ports)；DRY_RUN 未落盘）"
+  else
+    ok "fail2ban 已就绪（sshd jail，端口 $(f2b_ports)）"
+  fi
   log_record "fail2ban install port=$(f2b_ports)"
 }
 
@@ -2283,7 +2299,7 @@ f2b_unban() {
     warn "看着不像 IP：$ip"
     return 1
   fi
-  run fail2ban-client set sshd unbanip "$ip" || { warn "解封失败：$ip"; return 1; }
+  run fail2ban-client set sshd unbanip "$ip" >/dev/null || { warn "解封失败：$ip"; return 1; }
   ok "已解封 $ip"
   log_record "fail2ban unban $ip"
 }
@@ -2322,7 +2338,16 @@ uninstall_fail2ban() {
     run rm -f "$F2B_JAIL_FILE"
     ok "已删除面板 jail 片段：$F2B_JAIL_FILE"
   fi
-  purge_package fail2ban || return 1
+  # 包名 fail2ban 不等于命令名（命令是 fail2ban-client），不能走按命令名判断的 purge_package
+  purge_package_name fail2ban || return 1
+  if [[ $DRY_RUN == 1 ]]; then
+    ok '已模拟卸载（DRY_RUN 未实际移除）'
+    return 0
+  fi
+  if f2b_installed; then
+    warn '卸载后仍能调用 fail2ban-client，包可能未被移除，请手动检查'
+    return 1
+  fi
   ok 'fail2ban 已卸载'
   log_record 'fail2ban uninstalled'
 }
