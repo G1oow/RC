@@ -69,6 +69,10 @@ ignoreip = 127.0.0.1/8 ::1 203.0.113.10   # 回环 + 当前登录来源 IP
 | Alpine minimal 无 `/usr/share/zoneinfo` | 时区校验必然失败 | 检测目录缺失时提示并可装 `tzdata` |
 | `status_brief` 追加第 4 行时格式串缺 `\n` | `时区:` 被拼到 `sb:` 那一行末尾 | 第 3 行格式串补 `\n`；README 预览同步 |
 | README 预览里硬编码 `rc v1.6.1` | 预览与真实横幅不一致 | 与 `RC_VERSION` 一起提到 `1.7.0` |
+| （实机）`purge_package` 用 `command -v <包名>` 判断是否安装 | fail2ban 的包名不是命令名（命令是 `fail2ban-client`），卸载被静默跳过却打印「已卸载」 | 新增按包名卸载的 `purge_package_name`，卸载后复核 `fail2ban-client` 是否还在，仍在则报错 |
+| （实机）时区列表 `%-18s` 宽度不够 | `America/Los_Angeles` 串行，描述列不齐 | 放宽到 `%-20s` |
+| （实机）`fail2ban-client set … unbanip` 会输出 `1` | 贴在提示符同一行，看起来像用户输入 | 重定向到 `/dev/null`，只保留 stderr |
+| （实机）`DRY_RUN=1` 下打印「已安装 / 已卸载」 | 与真实结果不符，容易误判 | 改成「已模拟安装 / 已模拟卸载（DRY_RUN 未落盘 / 未实际移除）」 |
 
 另外两点属于实现细节：`ssh_port_summary` 输出是空格分隔，写入 `port =` 时要转成逗号；菜单 `[17]` 能卸 fail2ban，`rc uninstall <module>` 也应支持，`usage` 与 `main` 的 case 加一个 `fail2ban` 分支即可（属既有子命令的参数扩展，不新增子命令）。
 
@@ -86,3 +90,13 @@ ignoreip = 127.0.0.1/8 ::1 203.0.113.10   # 回环 + 当前登录来源 IP
 3. 行为自测（`DRY_RUN=1`，伪造 `ZONEINFO_DIR`）：列表选择 / 手输合法名 / 手输非法名 / 越界编号、`tz_valid` 拒绝 `..` 与不存在的时区、`ignoreip` 是否带上来源 IP、jail 片段参数、菜单渲染与状态栏。
 4. 预览比对：把 `menu_header` 真实输出（掩码状态值行）与 `README.md`、`README.en.md` 的 ASCII 预览逐行 `diff`。
 5. 对外口径：`grep -n "RealityChecker\|/api/" README.md README.en.md` 应为空。
+
+## 8. 实机验证（Debian 13 trixie）
+
+在真实云主机（Debian 13 trixie、systemd、原有 `rc` 1.5.0、无 fail2ban）上用 LF 版脚本跑了三轮：
+
+1. **只读 + DRY_RUN**：`tz_current` 读到 `Etc/UTC`；`tz_valid` 接受 `Asia/Shanghai`、拒绝 `Bad/Zone` 与 `../../etc/passwd`；`f2b_ports` 取到面板的 `30000`；`f2b_ignoreip` 自动带上真实来源 IPv6；`f2b_log_lines` 输出 `backend = systemd`；时区菜单与整屏渲染与 README 一致。
+2. **真实改动**：`timedatectl` 下 UTC → `Asia/Shanghai`（`date` 变为 `CST +0800`，`/etc/localtime` 指向新时区）→ 再切回 UTC；fail2ban 安装后 `systemctl` 为 `enabled/active`，`fail2ban-client status sshd` 显示 `Journal matches: _SYSTEMD_UNIT=ssh.service + _COMM=sshd`（证明 `backend = systemd` 生效），jail 文件 `port = 30000`；手动封禁 `203.0.113.9` 后经面板解封成功。
+3. **修复后复测**：卸载真正 purge 掉二进制与 `/etc/fail2ban`；再走一遍安装 → 封禁 / 解封 → 卸载，全部通过；测试结束已把主机还原（时区回到 `Etc/UTC`、fail2ban 与 `/etc/fail2ban` 移除、`/tmp` 临时脚本清理）。
+
+未覆盖：Alpine / OpenRC 实机（仅静态推演 `apk add`、`rc-service`、`/var/log/messages` 路径），以及 fail2ban 与 firewalld 共存的场景。
