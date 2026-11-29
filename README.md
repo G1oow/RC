@@ -37,6 +37,7 @@ RC 是一台新 VPS 从开荒到可用的统一入口。装好面板后输入 `r
   系统: Debian GNU/Linux 13  |  SSH 端口: 30000  |  密码登录: no
   公钥: 1 条  |  ufw: 已启用  |  拥塞控制: BBRv3
   引擎: 已安装  |  tcpfit: 已安装  |  sb: 已安装
+  时区: Asia/Shanghai  |  fail2ban: 已安装（运行中）
 
 【SSH 加固】
     1) 写入公钥+改端口      2) 只改端口
@@ -54,15 +55,18 @@ RC 是一台新 VPS 从开荒到可用的统一入口。装好面板后输入 `r
    11) 默认设置            12) 更新 rc
    13) 查看执行日志
 
+【系统与服务】
+   14) 系统时区            15) fail2ban
+
 【危险】
-   14) 卸载 rc（含引擎/tcpfit）
-   15) 模块单独卸载
-   16) 查看当前 SSH 端口
+   16) 卸载 rc（含引擎/tcpfit）
+   17) 模块单独卸载
+   18) 查看当前 SSH 端口
 
   ─────────────────────────────────────────
     0) 退出
 
-  请选择 [0-16]:
+  请选择 [0-18]:
 ```
 
 ## 面板能力
@@ -76,9 +80,11 @@ RC 是一台新 VPS 从开荒到可用的统一入口。装好面板后输入 `r
 | 目标筛选 | `9` Reality 目标扫描 | 每次都重新询问扫描 IPv4 / IPv6 / 双栈（不记忆上次选择），再调用引擎按 ASN 网段扫描；同 ASN 找不到合适目标时自动回退同地区（同国家）继续找 |
 | 目标筛选 | `10` 重装扫描引擎 | 引擎缺失或损坏时按需重装到 `RC_DIR` |
 | 维护 | `11` 默认设置 / `12` 更新 rc / `13` 查看执行日志 | 改 SSH 端口、公钥、扫描目录与条数上限、备份保留份数、SSH 自动回滚；自更新面板，更新完直接载入新版本（不再回到旧面板）；查看 `/var/log/rc-manager.log` |
-| 危险 | `14` 卸载 rc | 删除 `rc`、`RC` 软链接、引擎目录、tcpfit（含 iperf3）、`/etc/rc-manager` 与日志；保留 SSH 改动、备份目录、资产库备份与 `/usr/local/bin/sb`（由 `sb` 菜单的卸载项自行清理）。tcpfit 卸载前会问是否回滚内核调优，默认**不回滚**（选择保留调优时 tcpfit 与 iperf3 都不动） |
-| 危险 | `15` 模块单独卸载 | 只卸某一个模块：扫描引擎 / tcpfit / iperf3 / rc 配置与日志 |
-| 危险 | `16` 端口开关 | 列出配置中的 SSH 端口与监听状态，可开启已关闭端口或关闭其中一个，唯一 SSH 端口禁止关闭 |
+| 系统与服务 | `14` 系统时区 | 列出 14 个常用时区，也可手输任意 IANA 名，先校验 `/usr/share/zoneinfo` 下确实存在再切；systemd 走 `timedatectl`，Alpine / OpenRC 写 `/etc/localtime` + `/etc/timezone`，不碰硬件时钟；改前把原时区记进日志，改完询问是否重启 cron（默认不动，已跑的进程不会自动跟随） |
+| 系统与服务 | `15` fail2ban | 安装并写 `/etc/fail2ban/jail.d/rc-sshd.local`：`port` 取面板当前全部 SSH 端口，`ignoreip` 自动带上你当前登录的来源 IP（防自锁），阈值默认 `maxretry 5 / findtime 10m / bantime 1h`；systemd 机器用 `backend = systemd`（Debian 13 minimal 没有 `/var/log/auth.log`），firewalld 在跑时才接管 `banaction`。可查看封禁列表、解封 IP、改阈值、卸载 |
+| 危险 | `16` 卸载 rc | 删除 `rc`、`RC` 软链接、引擎目录、tcpfit（含 iperf3）、`/etc/rc-manager` 与日志；保留 SSH 改动、备份目录、资产库备份、`/usr/local/bin/sb`（由 `sb` 菜单的卸载项自行清理）与 fail2ban（要卸走「模块单独卸载」）。tcpfit 卸载前会问是否回滚内核调优，默认**不回滚**（选择保留调优时 tcpfit 与 iperf3 都不动） |
+| 危险 | `17` 模块单独卸载 | 只卸某一个模块：扫描引擎 / tcpfit / iperf3 / rc 配置与日志 / fail2ban |
+| 危险 | `18` 端口开关 | 列出配置中的 SSH 端口与监听状态，可开启已关闭端口或关闭其中一个，唯一 SSH 端口禁止关闭 |
 
 面板对系统是有副作用的：`DRY_RUN=1` 下所有改动只打印不执行，第一次使用建议先试跑一遍。
 
@@ -107,13 +113,13 @@ curl -fsSL https://raw.githubusercontent.com/G1oow/RC/main/rc.sh | bash
 | `rc tune` | TCP 调优（tcpfit） |
 | `rc sb` | 一键安装 sing-box 面板（singbox-lite）并进入其菜单 |
 | `rc reality` | REALITY 伪装目标筛选 |
-| `rc status` | 查看系统、SSH 端口、ufw、TCP 拥塞控制算法、引擎、tcpfit 与 sb 状态 |
+| `rc status` | 查看系统、时区、SSH 端口、ufw、fail2ban、TCP 拥塞控制算法、引擎、tcpfit 与 sb 状态 |
 | `rc rollback` | 回滚 SSH 配置（`--yes` 跳过确认；默认同时还原 `/etc/ssh` 与 socket drop-in） |
 | `rc rollback-cancel` | 取消排定的 SSH 自动回滚 |
 | `rc install-self` | 把面板安装/修复到 `/usr/local/bin/rc` |
 | `rc update` | 更新面板自身（非交互更新，更新后重新输入 `rc` 进入新版本） |
 | `rc uninstall` | 卸载面板 + 已装引擎 + tcpfit + iperf3 |
-| `rc uninstall engine\|tcpfit\|iperf3\|conf` | 只卸载指定模块 |
+| `rc uninstall engine\|tcpfit\|iperf3\|fail2ban\|conf` | 只卸载指定模块 |
 | `rc help` | 显示帮助 |
 
 旧参数 `0` / `0b` / `1` / `2` / `3` / `4` 仍然可用，等同于对应子命令（`5` 等价 `rc sb`）。`rc ssh` 和 `rc ssh-ports` 修改端口前会备份 `/etc/ssh`（socket 模式另存 drop-in），校验失败、重载失败或端口复核不一致都会恢复本次快照。仓库根目录的 `vps-init.sh` 只是转发到 `rc.sh` 的兼容壳，不含逻辑。
@@ -174,6 +180,7 @@ curl -fsSL https://raw.githubusercontent.com/G1oow/RC/main/rc.sh | bash
 | `BACKUP_ROOT` | `/root/vps-init-backup` | SSH 配置备份目录 |
 | `RC_BACKUP_KEEP` | `10` | 备份目录里每类备份保留的份数 |
 | `RC_SSH_AUTO_ROLLBACK_MIN` | `0` | 改完 SSH 后 N 分钟自动回滚（0 = 关闭，需要 `systemd-run` 或 `at`） |
+| `F2B_MAXRETRY` / `F2B_FINDTIME` / `F2B_BANTIME` | `5` / `10m` / `1h` | fail2ban 的 sshd jail 阈值：失败次数 / 统计窗口 / 封禁时长 |
 
 引擎侧的 `config.yaml` 与面板解耦，主要配置项：
 
