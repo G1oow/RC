@@ -11,15 +11,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/G1oow/RC/actions/workflows/build.yml"><img src="https://github.com/G1oow/RC/actions/workflows/build.yml/badge.svg" alt="Build and Release 工作流状态"></a>
-  <img src="https://img.shields.io/badge/Go-1.26.0-3776AB?style=flat-square&logo=go" alt="Go 1.26.0">
-  <img src="https://img.shields.io/badge/platform-linux--amd64%20%7C%20linux--arm64%20%7C%20windows--amd64-4B5563?style=flat-square" alt="Linux amd64、Linux arm64、Windows amd64 构建">
+  <a href="https://github.com/G1oow/RC/actions/workflows/build.yml"><img src="https://github.com/G1oow/RC/actions/workflows/build.yml/badge.svg" alt="Release 工作流状态"></a>
+  <img src="https://img.shields.io/badge/panel-single--file%20bash-4B5563?style=flat-square" alt="面板为单文件 Bash 脚本">
+  <a href="https://github.com/G1oow/Reality-ONE"><img src="https://img.shields.io/badge/engine-Reality--ONE-00ADD8?style=flat-square" alt="扫描引擎 Reality-ONE"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-22C55E?style=flat-square" alt="MIT 许可"></a>
 </p>
 
 RC 是一台新 VPS 从开荒到可用的统一入口。装好面板后输入 `rc` 进菜单：先把 SSH 收干净（公钥、端口、关闭密码登录，改错可以回滚），再体检与调优 TCP（TcpQuality / NodeQuality / tcpfit）、顺手把 sing-box 面板（singbox-lite，命令名 `sb`）装起来，最后在同一台机器上筛出适合做 REALITY 伪装的域名。所有阶段都在一个菜单里，不用再记一堆一次性脚本的 URL。
 
-面板本身不含扫描逻辑：选目标这一步交给上游扫描引擎 [reality-checker-main](https://github.com/G1oow/reality-checker-main)。引擎由面板自动安装并调用，也可以独立以 CLI 或 systemd 守护进程运行。
+面板本身不含扫描逻辑：筛目标这一步交给上游扫描引擎 [Reality-ONE](https://github.com/G1oow/Reality-ONE)。引擎由面板自动安装（`/usr/local/bin/reality-one`），装好后菜单 `9` 直接把交互交给它自己的面板：输入 CIDR / IP / 域名扫描，按硬门槛判定能不能当 Reality 的 `serverNames`，再按推荐度排序导出。
 
 ## 面板长这样
 
@@ -32,7 +32,7 @@ RC 是一台新 VPS 从开荒到可用的统一入口。装好面板后输入 `r
  |  _ <| |___
  |_| \_\____|  VPS 聚合面板
 
-  rc v1.7.0   (实机执行)
+  rc v1.8.0   (实机执行)
 
   系统: Debian GNU/Linux 13  |  SSH 端口: 30000  |  密码登录: no
   公钥: 1 条  |  ufw: 已启用  |  拥塞控制: BBRv3
@@ -77,12 +77,12 @@ RC 是一台新 VPS 从开荒到可用的统一入口。装好面板后输入 `r
 | SSH 加固 | `2` 只改端口 / `3` 关闭密码登录 / `4` 回滚 | 分步收紧；关闭密码登录会先确认新端口可登录；回滚可还原到任一份备份。旧 ufw 规则不会自动删除 |
 | 体检与调优 | `5` TCP 质量检测 / `6` NQ 测试 / `7` TCP 调优 | 依次拉起 TcpQuality、NodeQuality、tcpfit，测完再按面板提示调整内核参数 |
 | 体检与调优 | `8` sing-box 面板（sb） | 一键安装 [singbox-lite](https://github.com/G1oow/singbox-lite)：下载 `singbox.sh` 到 `/usr/local/bin/sb`、校验后直接进入它的菜单；已装过则跳过下载直接进菜单。sing-box / Xray 核心由 `sb` 菜单按需安装 |
-| 目标筛选 | `9` Reality 目标扫描 | 每次都重新询问扫描 IPv4 / IPv6 / 双栈（不记忆上次选择），再调用引擎按 ASN 网段扫描；同 ASN 找不到合适目标时自动回退同地区（同国家）继续找 |
-| 目标筛选 | `10` 重装扫描引擎 | 引擎缺失或损坏时按需重装到 `RC_DIR` |
-| 维护 | `11` 默认设置 / `12` 更新 rc / `13` 查看执行日志 | 改 SSH 端口、公钥、扫描目录与条数上限、备份保留份数、SSH 自动回滚；自更新面板，更新完直接载入新版本（不再回到旧面板）；查看 `/var/log/rc-manager.log` |
+| 目标筛选 | `9` Reality 目标扫描 | 确保引擎就绪后直接进入 [Reality-ONE](https://github.com/G1oow/Reality-ONE) 自带面板：输入 CIDR / IP / 域名扫描，六条硬门槛判定 + 软信号排序，结果可导出。面板不再自己拼引擎命令，也不再提供 ASN 自动发现与 IPv4/IPv6 切换（引擎 v1 只扫 IPv4） |
+| 目标筛选 | `10` 重装扫描引擎 | 引擎缺失或损坏时按需重装：取上游 `install.sh`，校验 sha256 后装到 `/usr/local/bin/reality-one` |
+| 维护 | `11` 默认设置 / `12` 更新 rc / `13` 查看执行日志 | 改 SSH 端口、公钥、备份保留份数、SSH 自动回滚；自更新面板，更新完直接载入新版本（不再回到旧面板）；查看 `/var/log/rc-manager.log` |
 | 系统与服务 | `14` 系统时区 | 列出 14 个常用时区，也可手输任意 IANA 名，先校验 `/usr/share/zoneinfo` 下确实存在再切；systemd 走 `timedatectl`，Alpine / OpenRC 写 `/etc/localtime` + `/etc/timezone`，不碰硬件时钟；改前把原时区记进日志，改完询问是否重启 cron（默认不动，已跑的进程不会自动跟随） |
 | 系统与服务 | `15` fail2ban | 安装并写 `/etc/fail2ban/jail.d/rc-sshd.local`：`port` 取面板当前全部 SSH 端口，`ignoreip` 自动带上你当前登录的来源 IP（防自锁），阈值默认 `maxretry 5 / findtime 10m / bantime 1h`；systemd 机器用 `backend = systemd`（Debian 13 minimal 没有 `/var/log/auth.log`），firewalld 在跑时才接管 `banaction`。可查看封禁列表、解封 IP、改阈值、卸载 |
-| 危险 | `16` 卸载 rc | 删除 `rc`、`RC` 软链接、引擎目录、tcpfit（含 iperf3）、`/etc/rc-manager` 与日志；保留 SSH 改动、备份目录、资产库备份、`/usr/local/bin/sb`（由 `sb` 菜单的卸载项自行清理）与 fail2ban（要卸走「模块单独卸载」）。tcpfit 卸载前会问是否回滚内核调优，默认**不回滚**（选择保留调优时 tcpfit 与 iperf3 都不动） |
+| 危险 | `16` 卸载 rc | 删除 `rc`、`RC` 软链接、扫描引擎 `/usr/local/bin/reality-one`、tcpfit（含 iperf3）、`/etc/rc-manager` 与日志；保留 SSH 改动、备份目录、`/root/rc-backup` 里的结果快照备份、引擎配置目录 `~/.config/reality-one`（默认保留，卸载时会单独询问）、`/usr/local/bin/sb`（由 `sb` 菜单的卸载项自行清理）与 fail2ban（要卸走「模块单独卸载」）。tcpfit 卸载前会问是否回滚内核调优，默认**不回滚**（选择保留调优时 tcpfit 与 iperf3 都不动） |
 | 危险 | `17` 模块单独卸载 | 只卸某一个模块：扫描引擎 / tcpfit / iperf3 / rc 配置与日志 / fail2ban |
 | 危险 | `18` 端口开关 | 列出配置中的 SSH 端口与监听状态，可开启已关闭端口或关闭其中一个，唯一 SSH 端口禁止关闭 |
 
@@ -96,7 +96,7 @@ Debian / Ubuntu，root 权限，一行装完直接进面板：
 curl -fsSL https://raw.githubusercontent.com/G1oow/RC/main/rc.sh | bash
 ```
 
-脚本会把自己装到 `/usr/local/bin/rc`，创建 `/usr/local/bin/RC` 软链接，然后直接打开菜单；非 root 用 `| sudo bash`，只想安装不启动用 `| bash -s -- install-self`。扫描引擎不需要手动装：执行 `9) Reality 目标扫描` 时面板会把它下载到 `RC_DIR`（默认 `/root/rc-new`）。sing-box 面板同样不用手动装：执行 `8) sing-box 面板(sb)` 会把它装到 `/usr/local/bin/sb` 并直接进菜单。
+脚本会把自己装到 `/usr/local/bin/rc`，创建 `/usr/local/bin/RC` 软链接，然后直接打开菜单；非 root 用 `| sudo bash`，只想安装不启动用 `| bash -s -- install-self`。扫描引擎不需要手动装：执行 `9) Reality 目标扫描` 时面板会把上游 [Reality-ONE](https://github.com/G1oow/Reality-ONE) 装到 `/usr/local/bin/reality-one`。sing-box 面板同样不用手动装：执行 `8) sing-box 面板(sb)` 会把它装到 `/usr/local/bin/sb` 并直接进菜单。
 
 ## 子命令
 
@@ -112,7 +112,7 @@ curl -fsSL https://raw.githubusercontent.com/G1oow/RC/main/rc.sh | bash
 | `rc score` | NQ 测试（NodeQuality） |
 | `rc tune` | TCP 调优（tcpfit） |
 | `rc sb` | 一键安装 sing-box 面板（singbox-lite）并进入其菜单 |
-| `rc reality` | REALITY 伪装目标筛选 |
+| `rc reality` | 进入 Reality-ONE 伪装域名面板（首次运行自动安装引擎） |
 | `rc status` | 查看系统、时区、SSH 端口、ufw、fail2ban、TCP 拥塞控制算法、引擎、tcpfit 与 sb 状态 |
 | `rc rollback` | 回滚 SSH 配置（`--yes` 跳过确认；默认同时还原 `/etc/ssh` 与 socket drop-in） |
 | `rc rollback-cancel` | 取消排定的 SSH 自动回滚 |
@@ -126,25 +126,47 @@ curl -fsSL https://raw.githubusercontent.com/G1oow/RC/main/rc.sh | bash
 
 ## 面板与引擎
 
-`rc reality` 会先确保引擎就绪，然后**每次都询问**本次扫描的协议族（IPv4 / IPv6 / 双栈，不记忆上一次的选择），再调用引擎扫描并打印结果。目标域名的选型标准由引擎负责：同 ASN / 同机房、非公共 CDN、非热门大站、TLS 1.3 + X25519 + HTTP/2 握手真实可用、证书剩余有效期足够、握手延迟低；同 ASN 命中不足时回退到同国家（同地区）的其它 ASN 与本地历史资产。默认保留 10 个目标。
+菜单 `9` 的职责只有两件事：确保引擎就绪，然后把终端交给引擎自己的面板。判定口径、目标输入、结果浏览与导出都在 Reality-ONE 里完成，面板不再拼 `auto` 之类的命令行参数。
 
-引擎独立运行时也能直接用（面板只调用 `auto`），常用子命令：
+Reality-ONE 的判定分两层：
+
+- **六条硬门槛**（缺一即不可用）：可达、TLS 1.3、ALPN `h2`、证书链可信且主机名匹配、同站校验（用该域名作 SNI 回连该 IP，拿到的证书必须覆盖该域名）、X25519 密钥交换。
+- **软信号**（只影响推荐度）：是否 CDN、是否热门站、握手延迟、页面状态码、是否跳转到别的域名。按分数给出 A / B / C / D 推荐度，未过硬门槛记为 `-`。
+
+同站校验是关键：`dest` 填 `IP:443` 时，客户端握手用的 SNI 必须能从这台 IP 上拿到匹配证书，「证书里出现过这个域名」远远不够。
+
+引擎独立运行时也能直接用（面板只是把终端交给它），常用子命令：
 
 | 引擎命令 | 作用 |
 |---|---|
-| `ui [--family v4\|v6\|both] [--mode country --country DE] [-m N]` | 上游自带的终端面板（快捷键 `s` 开始、`x` 停止），装完引擎后可用快捷指令 `rcm` 进入；`rc` 面板不调用它 |
-| `get <ip> [-n 5] [-s 3] [--fresh] [--json]` | 按 IP 取星级目标，缓存优先 |
-| `auto <ip/cidr> [--limit 10] [--ipv4-only\|--ipv6-only] [-v]` | 查输入的 ASN 网段并并发扫描入库；同 ASN 不足时回退同国家 |
-| `daemon [-t 500] [--interval 10] [--country US]` | 24 小时全网 ASN 扫描守护进程 |
-| `patrol [--daemon]` | 对库内资产复测并做生命周期维护 |
-| `asn <ASN> <国家> [--stats] [--seed]` | 查询 ASN 已宣告网段并按国家过滤 |
-| `pipe` | 从标准输入流式读取目标 |
-| `check <domain>` | 检测单个域名 |
-| `batch <d1> <d2> ...` | 批量检测多个域名 |
-| `migrate [--from ...] [--to ...]` | 在 SQLite 与 PostgreSQL 之间迁移资产库 |
-| `version` | 输出版本、提交与构建时间 |
+| `reality-one` | 进入引擎自带面板：快速体检 / 网段扫描 / 候选池 / 设置 / 关于 |
+| `reality-one scan <目标...>` | 非交互扫描，结果打到 stdout；目标可以是 IP / CIDR / 域名 |
+| `reality-one check <域名...>` | 同上，语义上声明只做域名体检 |
+| `reality-one version` / `reality-one help` | 版本与帮助 |
 
-引擎的安装脚本 `install.sh` 取自上游仓库，把它装进 `/root/rc-new`，同时带上 `config.yaml` 与 `data/` 数据文件；判定结果写入 `data/reality_targets.db`。脚本还会把 `rcm` 快捷指令装到 `/usr/local/bin`（引擎目录里另留一份副本），`rc` 卸载引擎时一并清理。上游目前只发布 Linux（amd64 / arm64）产物。
+`scan` / `check` 常用参数：
+
+| 参数 | 作用 |
+|---|---|
+| `-f <文件>` | 从文件读目标，每行一个 IP / CIDR / 域名，`#` 开头为注释 |
+| `-port <n>` | 探测端口，默认 443 |
+| `-concurrency <n>` | 并发数，默认 32，上限 256 |
+| `-timeout <秒>` | 单次握手超时，默认 8 |
+| `-limit <n>` | 单次任务的工作单元上限，默认 4096（最大 65536，超出直接报错不截断） |
+| `-no-signals` | 不采集软信号（不发 HTTPS 请求、不做反向 DNS），通过者一律记 A |
+| `-json` / `-csv` / `-domains` | 输出格式，同时给出时按 `-json` > `-csv` > `-domains` 取其一 |
+| `-out <文件>` | 写入文件而不是 stdout |
+| `-quiet` | 不打印进度（进度走 stderr） |
+
+```bash
+# 只导出通过硬门槛的域名，一行一个，可直接贴进 serverNames
+reality-one scan -domains -out good.txt -f targets.txt
+
+# 扫一个 /28，关掉软信号（不发 HTTPS 请求、不做反向 DNS）
+reality-one scan -no-signals -concurrency 16 192.0.2.0/28
+```
+
+引擎的安装脚本取自上游仓库：从 Releases 取对应架构的静态二进制（`reality-one-linux-amd64` / `reality-one-linux-arm64`），按 `checksums.txt` 校验 sha256 后装到 `/usr/local/bin`（不可写时回落到 `~/.local/bin`）。仓库根目录的 `install.sh` 只是转发上游脚本的薄壳，参数原样透传。上游只发布 Linux（amd64 / arm64）产物。
 
 ## 架构
 
@@ -153,18 +175,15 @@ curl -fsSL https://raw.githubusercontent.com/G1oow/RC/main/rc.sh | bash
    你 ──▶ │ rc 面板（rc.sh → /usr/local/bin/rc）                 │
           │ ① SSH 加固  ② 体检与调优  ③ 目标筛选  ④ 维护         │
           └───────────────┬─────────────────────────────────────┘
-                          │ rc reality：探出口 IP + 调引擎
+                          │ rc reality：确保引擎就绪后把终端交给它
           ┌───────────────▼─────────────────────────────────────┐
-          │ 扫描引擎（/root/rc-new）                             │
-          │ ASN 网段展开 → 并发 TLS 握手 → 协议/伪装过滤 → 入库   │
-          └───────────────┬─────────────────────────────────────┘
-                          │
-          ┌───────────────▼─────────────────────────────────────┐
-          │ reasni-daemon.service：24h ASN 轮转扫描与资产巡检     │
+          │ 扫描引擎 reality-one（/usr/local/bin）               │
+          │ 目标展开 → 无 SNI 取默认证书 → 带 SNI 回连 → 六条门槛 │
+          │ → 软信号排序 → A/B/C/D → 导出                        │
           └─────────────────────────────────────────────────────┘
 ```
 
-面板与引擎都是纯 Go / Bash 产物，不依赖 Node 与前端构建；引擎二进制由 CI 交叉编译发布。
+面板是纯 Bash 单文件脚本，不依赖 Node 与前端构建；引擎是上游的 Go 静态单二进制，由面板按需下载，不进本仓库。
 
 ## 配置
 
@@ -174,41 +193,35 @@ curl -fsSL https://raw.githubusercontent.com/G1oow/RC/main/rc.sh | bash
 |---|---|---|
 | `SSH_PORT` | `30000` | 目标 SSH 端口 |
 | `SSH_PUBKEY` / `SSH_PUBKEY_FILE` | 空 | 要写入的公钥内容或公钥文件路径 |
-| `RC_DIR` | `/root/rc-new` | 扫描引擎安装目录 |
-| `SCAN_LIMIT` | `10` | `rc reality` 保留的目标条数上限 |
 | `DRY_RUN` | `0` | `1` 时所有改动只打印不执行 |
 | `BACKUP_ROOT` | `/root/vps-init-backup` | SSH 配置备份目录 |
 | `RC_BACKUP_KEEP` | `10` | 备份目录里每类备份保留的份数 |
 | `RC_SSH_AUTO_ROLLBACK_MIN` | `0` | 改完 SSH 后 N 分钟自动回滚（0 = 关闭，需要 `systemd-run` 或 `at`） |
 | `F2B_MAXRETRY` / `F2B_FINDTIME` / `F2B_BANTIME` | `5` / `10m` / `1h` | fail2ban 的 sshd jail 阈值：失败次数 / 统计窗口 / 封禁时长 |
 
-引擎侧的 `config.yaml` 与面板解耦，主要配置项：
+引擎的配置与面板解耦，落在 `~/.config/reality-one/`（root 下即 `/root/.config/reality-one/`）：
 
-| 配置项 | 作用 |
+| 文件 | 作用 |
 |---|---|
-| `database.driver` | `sqlite`（内置默认）或 `postgres` |
-| `database.sqlite.path` | 资产库路径，默认 `data/reality_targets.db` |
-| `reality_filter.scan_threads` | 扫描并发，默认 `200` |
-| `reality_filter.scan_timeout` | 单 IP 握手超时秒数，默认 `3` |
-| `reality_filter.require_no_cdn` / `require_no_cn` | 剔除 CDN 节点与国内站点 |
-| `reality_filter.check_gfw` | 静态 GFW 名单开关 |
-| `reality_filter.use_cache` / `cache_max_days` | 缓存优先与缓存有效天数，默认 7 天 |
-| `proxy.url` / `proxy.scanner` | 引擎下载与扫描的出站代理 |
-| `network.family` | 目标连接与校验的协议族：空 = 不限定，`ipv4` / `ipv6` 只按该协议族校验（`rc reality` 里的 IPv4/IPv6 选择只作用于拉取的 ASN 网段） |
+| `config.json` | 端口 / 并发 / 超时 / 工作单元上限 / 软信号开关；引擎设置页改动会写回这里，命令行 flag 优先级更高 |
+| `last-run.json` | 上次结果快照，引擎启动时询问是否载入 |
+
+优先级：命令行 flag > 配置文件 > 内置默认。面板不改这些文件，只在卸载时问要不要留底或删除。
 
 ## 升级提示
 
-面板本身不监听端口：`rc` 只跑 CLI，不启服务、不开 Web 控制台。上游引擎里仍保留 `serve` 子命令（REST/SSE + WebUI）与 `daemon` 的 `--port` / `--host` / `--token` / `--no-http` 开关，`rc` 不会调用它们。如果你的 `/etc/default/reasni` 的 `DAEMON_OPTS` 里还留着 `--port`，直接跑 `daemon` 会真的在那个端口开监听；不想开就加 `--no-http`，或者把这些参数删掉，只保留 `-t` 与 `--interval`。
+面板本身不监听端口：`rc` 只跑 CLI，不启服务、不开 Web 控制台。引擎面板同样没有 HTTP 服务与登录态，它的边界就是你的 SSH 会话，别把它挂成公网服务。
+
+从 1.7.0 及更早版本升级上来的机器可能还留着旧引擎：`/root/rc-new` 目录与 `/usr/local/bin/rcm` 快捷指令。面板不再使用它们，执行 `16) 卸载 rc` 或 `17) 模块单独卸载 → 1) 扫描引擎` 时会询问并一并清理。
 
 ## 文档
 
 | 主题 | 内容 | 链接 |
 |---|---|---|
-| 以服务运行 | systemd 服务单元、`/etc/default/reasni` 与运维命令 | [src/deploy/systemd/README.md](./src/deploy/systemd/README.md) |
-| 构建与发布 | 交叉编译、内嵌资源、CI 入口 | [src/build.sh](./src/build.sh) |
-| 开发文档 | 架构、数据库生命周期、扫描器设计 | [src/doc/dev](./src/doc/dev) |
-| 文档站源码 | VitePress 首页与导航 | [src/doc/index.md](./src/doc/index.md) |
-| 全部选项 | 每个配置项的注释说明 | [config.yaml](./config.yaml) |
+| 引擎说明 | 判定口径、安装、参数与边界 | [G1oow/Reality-ONE](https://github.com/G1oow/Reality-ONE) |
+| 引擎安装脚本 | 上游一键部署脚本与参数 | [Reality-ONE install.sh](https://github.com/G1oow/Reality-ONE/blob/main/install.sh) |
+| 面板源码 | 单文件面板脚本 | [rc.sh](./rc.sh) |
+| 脚本自测 | SSH 端口与自更新用例 | [tests](./tests) |
 
 ## 许可
 

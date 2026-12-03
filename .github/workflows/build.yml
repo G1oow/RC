@@ -1,54 +1,24 @@
-name: Build and Release
+name: Release
 
+# 面板是单文件 Bash 脚本，Release 不再附带二进制：推 v* tag 只校验版本号、跑脚本自测并发布正文。
 on:
   push:
     tags:
       - 'v*'
-  workflow_dispatch:
 
 permissions:
   contents: write
-  packages: write
 
 jobs:
-  build:
+  release:
     runs-on: ubuntu-latest
-    
-    defaults:
-      run:
-        working-directory: src
-    
     steps:
     - name: Checkout code
       uses: actions/checkout@v7
-      
-    - name: Set up Go
-      uses: actions/setup-go@v7
-      with:
-        go-version-file: src/go.mod
-        cache-dependency-path: src/go.sum
 
-    - name: Get version from tag
-      id: version
-      run: |
-        if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-          VERSION="${GITHUB_REF#refs/tags/}"
-        else
-          VERSION="dev-$(date +%Y%m%d-%H%M%S)"
-        fi
-        echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
-        echo "Building version: ${VERSION}"
-        
-    - name: Get build time
-      id: build_time
-      run: |
-        BUILD_TIME=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
-        echo "time=${BUILD_TIME}" >> "${GITHUB_OUTPUT}"
-        
     # 发版前必须把 rc.sh 的 RC_VERSION 提到本次 tag 版本：
     # 面板横幅与 rc update 都读这个字符串，落后就会显示旧版本、且自更新判定为「已是最新」
     - name: Verify panel version matches tag
-      if: startsWith(github.ref, 'refs/tags/')
       run: |
         set -euo pipefail
         TAG_VER="${GITHUB_REF_NAME#v}"
@@ -62,23 +32,16 @@ jobs:
           exit 1
         fi
         echo "RC_VERSION=${PANEL_VER} 与 tag ${GITHUB_REF_NAME} 一致"
-    - name: Build for Linux and Windows
-      run: |
-        VERSION="${{ steps.version.outputs.version }}" \
-        COMMIT="$(git rev-parse --short HEAD)" \
-        BUILD_TIME="${{ steps.build_time.outputs.time }}" \
-        ./build.sh
 
-    # install.sh 从 Releases 下载固定文件名，这里额外产出这两个别名
-    - name: Prepare release asset aliases
-      if: startsWith(github.ref, 'refs/tags/')
+    - name: Check shell scripts
       run: |
-        cp dist/reality-checker-linux-amd64 dist/reality-checker-main
-        cp dist/reality-checker-windows-amd64.exe dist/reality-checker-main.exe
-        ls -lh dist
+        set -euo pipefail
+        bash -n rc.sh vps-init.sh install.sh
+        bash tests/ssh_ports_test.sh
+        bash tests/update_self_test.sh
+
     # 发布说明按「上一个 tag → 本次 tag」的提交自动生成，避免正文写死后与版本脱钩
     - name: Compose release notes
-      if: startsWith(github.ref, 'refs/tags/')
       run: |
         set -euo pipefail
         TAG="${GITHUB_REF_NAME}"
@@ -88,7 +51,7 @@ jobs:
 
         {
           printf '## RC %s\n\n' "${VER}"
-          printf 'RC 是 VPS 聚合运维面板：SSH 加固、连通体检与调优、REALITY 伪装目标筛选，集中在一个 `rc` 面板里。\n\n'
+          printf 'RC 是 VPS 聚合运维面板：SSH 加固、连通体检与调优、REALITY 伪装域名筛选，集中在一个 `rc` 面板里。\n\n'
           printf '### 本次更新\n\n'
           if [ -n "${PREV}" ]; then
             printf '相对 %s 的提交：\n\n' "${PREV}"
@@ -99,30 +62,23 @@ jobs:
           fi
           printf '\n### 版本\n\n'
           printf '* 发布版本：`%s`\n' "${TAG}"
-          printf '* 面板版本：`%s`（`rc.sh` 的 `RC_VERSION`）\n\n' "${PANEL_VER:--}"
+          printf '* 面板版本：`%s`（`rc.sh` 的 `RC_VERSION`）\n' "${PANEL_VER:--}"
+          printf '* 扫描引擎：上游 [Reality-ONE](https://github.com/G1oow/Reality-ONE)，由面板按需安装到 `/usr/local/bin/reality-one`\n\n'
           printf '### 安装\n\n```bash\ncurl -fsSL https://raw.githubusercontent.com/G1oow/RC/main/rc.sh | bash\n```\n\n'
           printf '非 root 用 `| sudo bash`；只想安装不启动用 `| bash -s -- install-self`。\n\n'
           printf '### 质量状态\n\n'
-          printf '* 已通过 `go build ./...`、`go vet ./...`、`go test ./...`\n\n'
+          printf '* 已通过 `bash -n rc.sh vps-init.sh install.sh`\n'
+          printf '* 已通过 `tests/ssh_ports_test.sh`、`tests/update_self_test.sh`\n\n'
           printf '> 本工具仅用于技术研究和学习，请遵守当地法律法规并合理使用网络资源。\n'
         } > "${GITHUB_WORKSPACE}/RELEASE_NOTES.md"
 
         cat "${GITHUB_WORKSPACE}/RELEASE_NOTES.md"
+
     - name: Create Release
-      if: startsWith(github.ref, 'refs/tags/')
       uses: softprops/action-gh-release@v3
       with:
-        files: |
-          src/dist/*
         body_path: ${{ github.workspace }}/RELEASE_NOTES.md
         draft: false
         prerelease: false
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        
-    - name: Upload artifacts (for non-tag builds)
-      if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-      uses: actions/upload-artifact@v7
-      with:
-        name: reality-checker-builds
-        path: src/dist/
