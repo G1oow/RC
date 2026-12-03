@@ -13,7 +13,7 @@
 #   rc score        阶段 2：NQ 测试（NodeQuality）
 #   rc tune         阶段 3：TCP 调优（tcpfit）
 #   rc sb           体检 8：一键安装 sing-box 面板（singbox-lite）并进入其菜单
-#   rc reality      阶段 4：Reality 伪装目标筛选（每次询问 IPv4/IPv6/双栈）
+#   rc reality      阶段 4：进入 Reality-ONE 伪装域名面板（首次自动安装引擎）
 #
 #   rc status       查看各组件状态（含 TCP 拥塞控制算法）
 #   rc rollback     回滚 SSH 配置（加 --yes 跳过确认）
@@ -54,10 +54,12 @@ SRC_NQ='https://run.NodeQuality.com'
 SRC_TCPFIT='https://raw.githubusercontent.com/Kylin010/tcpfit/main/tcpfit.sh'
 SRC_SINGBOX_LITE='https://raw.githubusercontent.com/G1oow/singbox-lite/main/singbox.sh'
 SB_BIN='/usr/local/bin/sb'
-# 扫描引擎统一指向上游 reality-checker-main：install.sh 及其下载的二进制、config.yaml、data/ 全部来自上游仓库
-SRC_ENGINE_INSTALL='https://raw.githubusercontent.com/G1oow/reality-checker-main/main/install.sh'
-# 上游 install.sh 会把 rcm 快捷指令装到 /usr/local/bin，并在引擎目录留一份副本
-ENGINE_LAUNCHER='/usr/local/bin/rcm'
+# 扫描引擎统一指向上游 Reality-ONE：install.sh 与二进制都取自上游仓库，装到 /usr/local/bin/reality-one
+SRC_ENGINE_INSTALL='https://raw.githubusercontent.com/G1oow/Reality-ONE/main/install.sh'
+ENGINE_BIN='/usr/local/bin/reality-one'
+# 旧引擎残留（1.7.0 及更早装过 reality-checker-main 的机器），只在卸载时清理
+LEGACY_ENGINE_DIR='/root/rc-new'
+LEGACY_ENGINE_LAUNCHER='/usr/local/bin/rcm'
 
 # fail2ban 模块：面板只维护自己写的 jail 片段，用户自有的 jail / filter 不动
 F2B_JAIL_DIR='/etc/fail2ban/jail.d'
@@ -156,11 +158,11 @@ pause_back() {
 _init_vars() {
   local -A envset=()
   local k
-  for k in SSH_PORT SSH_PUBKEY SSH_PUBKEY_FILE RC_DIR SCAN_LIMIT DRY_RUN BACKUP_ROOT RC_BACKUP_KEEP RC_SSH_AUTO_ROLLBACK_MIN F2B_MAXRETRY F2B_FINDTIME F2B_BANTIME; do
+  for k in SSH_PORT SSH_PUBKEY SSH_PUBKEY_FILE DRY_RUN BACKUP_ROOT RC_BACKUP_KEEP RC_SSH_AUTO_ROLLBACK_MIN F2B_MAXRETRY F2B_FINDTIME F2B_BANTIME; do
     if [[ -n ${!k:-} ]]; then envset[$k]=${!k}; fi
   done
 
-  SSH_PORT='' SSH_PUBKEY='' SSH_PUBKEY_FILE='' RC_DIR='' SCAN_LIMIT='' DRY_RUN='' BACKUP_ROOT=''
+  SSH_PORT='' SSH_PUBKEY='' SSH_PUBKEY_FILE='' DRY_RUN='' BACKUP_ROOT=''
   RC_BACKUP_KEEP='' RC_SSH_AUTO_ROLLBACK_MIN='' F2B_MAXRETRY='' F2B_FINDTIME='' F2B_BANTIME=''
   # 文件由 conf_set 以 %q 写入，可直接 source
   # shellcheck disable=SC1090
@@ -169,8 +171,6 @@ _init_vars() {
   for k in "${!envset[@]}"; do printf -v "$k" '%s' "${envset[$k]}"; done
 
   : "${SSH_PORT:=30000}"
-  : "${RC_DIR:=/root/rc-new}"
-  : "${SCAN_LIMIT:=10}"
   : "${DRY_RUN:=0}"
   : "${BACKUP_ROOT:=/root/vps-init-backup}"
   : "${RC_BACKUP_KEEP:=10}"
@@ -503,6 +503,16 @@ tool_state() { # $1 = 可执行路径
   [[ -x $1 ]] && printf '已安装' || printf '未安装'
 }
 
+# 扫描引擎二进制：优先面板安装位置，其次 PATH（用户手工装到 ~/.local/bin 的情况）
+engine_bin() {
+  if [[ -x $ENGINE_BIN ]]; then printf '%s' "$ENGINE_BIN"; return 0; fi
+  command -v reality-one 2>/dev/null
+}
+
+engine_state_short() {
+  [[ -n "$(engine_bin)" ]] && printf '已安装' || printf '未安装'
+}
+
 ssh_port_summary() {
   if ssh_ports_load; then printf '%s' "${SSH_PORTS[*]}"; else effective_ssh_port; fi
 }
@@ -511,7 +521,7 @@ status_brief() {
   printf '  系统: %s  |  SSH 端口: %s  |  密码登录: %s\n' "$(os_name)" "$(ssh_port_summary)" "$(ssh_password_auth)"
   printf '  公钥: %s 条  |  ufw: %s  |  拥塞控制: %s\n' "$(auth_key_count)" "$(ufw_state)" "$(tcp_cc_label)"
   printf '  引擎: %s  |  tcpfit: %s  |  sb: %s\n' \
-    "$(tool_state "${RC_DIR}/reality-checker-main")" \
+    "$(engine_state_short)" \
     "$(command -v tcpfit >/dev/null 2>&1 && printf '已安装' || printf '未安装')" \
     "$(command -v sb >/dev/null 2>&1 && printf '已安装' || printf '未安装')"
   printf '  时区: %s  |  fail2ban: %s' "$(tz_current)" "$(f2b_state)"
@@ -536,7 +546,7 @@ status_full() {
   printf '  fail2ban        : %s\n' "$(f2b_state)"
   printf '  TCP 拥塞控制    : %s\n' "$(tcp_cc_label)"
   printf '  出口 IP         : %s\n' "${ip:-探测失败}"
-  printf '  引擎            : %s (%s)\n' "$(tool_state "${RC_DIR}/reality-checker-main")" "$RC_DIR"
+  printf '  引擎            : %s (%s)\n' "$(engine_state_short)" "$(engine_bin || printf '%s' "$ENGINE_BIN")"
   printf '  tcpfit          : %s\n' "$(tool_state "$(command -v tcpfit 2>/dev/null || printf /usr/local/bin/tcpfit)")"
   printf '  sb              : %s (%s)\n' "$(tool_state "$(command -v sb 2>/dev/null || printf '%s' "$SB_BIN")")" "$SB_BIN"
   printf '  配置文件        : %s\n' "$( [[ -f $CONF_FILE ]] && printf '已存在' || printf '未创建')"
@@ -766,7 +776,11 @@ svc_action() { # ACTION SERVICE   ACTION: start|restart|reload|is-active
   esac
 }
 
-engine_state() { [[ -d $RC_DIR ]] && printf '已安装（%s）' "$RC_DIR" || printf '未安装'; }
+engine_state() {
+  local bin=''
+  bin="$(engine_bin || true)"
+  if [[ -n $bin ]]; then printf '已安装（%s）' "$bin"; else printf '未安装'; fi
+}
 tcpfit_state() { command -v tcpfit >/dev/null 2>&1 && printf '已安装（%s）' "$(command -v tcpfit)" || printf '未安装'; }
 iperf3_state() { command -v iperf3 >/dev/null 2>&1 && printf '已安装（%s）' "$(command -v iperf3)" || printf '未安装'; }
 
@@ -786,52 +800,99 @@ record_tcpfit_baseline() {
   chmod 600 "$m" 2>/dev/null || true
 }
 
+# 引擎配置与快照目录：上游用 os.UserConfigDir()/reality-one，root 下即 /root/.config/reality-one
+engine_config_dir() { printf '%s/.config/reality-one' "${HOME:-/root}"; }
+
 uninstall_engine() {
-  step "卸载扫描引擎（$RC_DIR）"
-  local touched=0
+  step '卸载扫描引擎（Reality-ONE）'
+  local touched=0 bin='' cfg snap fallback
+  bin="$(engine_bin || true)"
+  cfg="$(engine_config_dir)"
+  snap="${cfg}/last-run.json"
+  fallback="${HOME:-/root}/.local/bin/reality-one"
 
-  if [[ -d $RC_DIR ]]; then
-    local db="${RC_DIR}/data/reality_targets.db"
-    if [[ -s $db ]]; then
-      printf '    发现资产库 %s，卸载前备份到 /root/rc-backup/？[Y/n]: ' "$db"
-      case "$(read_ans y)" in
-        n | N | no | NO) ;;
-        *)
-          if [[ $DRY_RUN == 1 ]]; then
-            printf '    [dry] 备份 %s -> /root/rc-backup/\n' "$db"
+  # 结果快照是引擎产物，卸载前问一次要不要留底
+  if [[ -s $snap ]]; then
+    printf '    发现结果快照 %s，卸载前备份到 /root/rc-backup/？[Y/n]: ' "$snap"
+    case "$(read_ans y)" in
+      n | N | no | NO) ;;
+      *)
+        if [[ $DRY_RUN == 1 ]]; then
+          printf '    [dry] 备份 %s -> /root/rc-backup/\n' "$snap"
+        else
+          mkdir -p /root/rc-backup && chmod 700 /root/rc-backup 2>/dev/null || true
+          if cp -a "$snap" "/root/rc-backup/last-run.$(date +%Y%m%d-%H%M%S).json"; then
+            ok '结果快照已备份到 /root/rc-backup'
           else
-            mkdir -p /root/rc-backup && chmod 700 /root/rc-backup 2>/dev/null
-            if cp -a "$db" "/root/rc-backup/reality_targets.$(date +%Y%m%d-%H%M%S).db"; then
-              ok '资产库已备份到 /root/rc-backup'
-            else
-              warn '资产库备份失败'
-            fi
+            warn '结果快照备份失败'
           fi
-          ;;
-      esac
-    fi
-
-    if ! run rm -rf -- "$RC_DIR"; then
-      warn "删除失败：$RC_DIR"
-      return 1
-    fi
-    ok "已删除 $RC_DIR"
-    touched=1
+        fi
+        ;;
+    esac
   fi
 
-  # 引擎目录里那份 rcm 随目录删掉；PATH 里这份是上游 install.sh 装的，
-  # 留着只会指向空目录，所以一并清理
-  if [[ -e $ENGINE_LAUNCHER ]]; then
-    if run rm -f -- "$ENGINE_LAUNCHER"; then
-      ok "已删除 $ENGINE_LAUNCHER"
+  if [[ -n $bin ]]; then
+    if run rm -f -- "$bin"; then
+      ok "已删除 $bin"
       touched=1
     else
-      warn "删除失败：$ENGINE_LAUNCHER"
+      warn "删除失败：$bin"
+    fi
+  fi
+  # 上游 install.sh 在 /usr/local/bin 不可写时回落到 ~/.local/bin，两边都清
+  if [[ -e $fallback ]]; then
+    if run rm -f -- "$fallback"; then
+      ok "已删除 $fallback"
+      touched=1
+    else
+      warn "删除失败：$fallback"
     fi
   fi
 
-  [[ $touched == 1 ]] || ok '引擎与 rcm 都不存在，跳过'
-  log_record "uninstall engine dir=${RC_DIR} rcm=${ENGINE_LAUNCHER}"
+  # 配置与快照目录默认保留，只有明确要删才清
+  if [[ -d $cfg ]]; then
+    printf '    同时删除引擎配置与快照目录 %s？[y/N]: ' "$cfg"
+    case "$(read_ans n)" in
+      y | Y | yes | YES)
+        if run rm -rf -- "$cfg"; then
+          ok "已删除 $cfg"
+          touched=1
+        else
+          warn "删除失败：$cfg"
+        fi
+        ;;
+      *) ok "已保留 $cfg" ;;
+    esac
+  fi
+
+  # 1.7.0 及更早的引擎装在 /root/rc-new 并带一个 rcm 快捷指令，顺手清掉
+  if [[ -d $LEGACY_ENGINE_DIR || -e $LEGACY_ENGINE_LAUNCHER ]]; then
+    printf '    发现旧引擎残留（%s、%s），一并删除？[Y/n]: ' "$LEGACY_ENGINE_DIR" "$LEGACY_ENGINE_LAUNCHER"
+    case "$(read_ans y)" in
+      n | N | no | NO) ;;
+      *)
+        if [[ -d $LEGACY_ENGINE_DIR ]]; then
+          if run rm -rf -- "$LEGACY_ENGINE_DIR"; then
+            ok "已删除 $LEGACY_ENGINE_DIR"
+            touched=1
+          else
+            warn "删除失败：$LEGACY_ENGINE_DIR"
+          fi
+        fi
+        if [[ -e $LEGACY_ENGINE_LAUNCHER ]]; then
+          if run rm -f -- "$LEGACY_ENGINE_LAUNCHER"; then
+            ok "已删除 $LEGACY_ENGINE_LAUNCHER"
+            touched=1
+          else
+            warn "删除失败：$LEGACY_ENGINE_LAUNCHER"
+          fi
+        fi
+        ;;
+    esac
+  fi
+
+  [[ $touched == 1 ]] || ok '引擎未安装，跳过'
+  log_record "uninstall engine bin=${bin:-none} cfg=${cfg}"
 }
 
 # tcpfit 是否因为用户选择「保留调优」而被留下，供 uninstall() 决定要不要连带删 iperf3
@@ -957,13 +1018,12 @@ uninstall() {
   - $SELF、$ALIAS
   - $CONF_DIR（含持久化配置与安装标记）
   - $LOG_FILE
-  - 扫描引擎：$RC_DIR
-  - rcm 快捷指令：$ENGINE_LAUNCHER（随引擎一起装、一起卸）
+  - 扫描引擎：$(engine_bin || printf '%s' "$ENGINE_BIN")（配置与快照 $(engine_config_dir) 默认保留）
   - tcpfit：$(tcpfit_state)（卸载前会问是否回滚内核调优，默认不回滚、保留 tcpfit）
   - iperf3：$(iperf3_state)（tcpfit 被保留时一并保留）
 保留：
   - SSH 加固改动与备份目录 $BACKUP_ROOT（需要还原请先跑 rc rollback）
-  - /root/rc-backup 下的资产库备份
+  - /root/rc-backup 下的结果快照备份
   - tcpfit 调优存档 /var/lib/tcpfit（默认保留）
   - sing-box 面板 /usr/local/bin/sb 及其 sing-box / Xray 配置（由 sb 菜单 [17] 卸载脚本自行清理，rc 不代为删除）
   - fail2ban：$(f2b_state)（默认保留；需要时走「17) 模块单独卸载」或 rc uninstall fail2ban）
@@ -1782,80 +1842,32 @@ stage_sb() {
   log_record "sb run installed=${installed}"
 }
 
-ensure_reality_checker() {
-  if [[ -x ${RC_DIR}/reality-checker-main ]]; then ok "已安装：${RC_DIR}/reality-checker-main"; return 0; fi
-  warn "未安装，取上游 reality-checker-main 的 install.sh 装到 ${RC_DIR}"
-  # 上游 install.sh 会在交互终端里直接进它的 TUI 面板，面板内调用要关掉，避免套两层菜单
-  run bash -c "curl -fsSL '${SRC_ENGINE_INSTALL}' | RC_NO_PANEL=1 bash -s -- '${RC_DIR}'"
-  [[ $DRY_RUN == 1 || -x ${RC_DIR}/reality-checker-main ]] || die '扫描引擎安装失败'
+# 上游 Reality-ONE 的 install.sh 只装一个静态二进制，不下载 config.yaml / data/，也不会自动进 TUI
+ensure_reality_one() {
+  local bin=''
+  bin="$(engine_bin || true)"
+  if [[ -n $bin ]]; then ok "已安装：${bin}"; return 0; fi
+  warn "未安装，取上游 Reality-ONE 的 install.sh 装到 /usr/local/bin"
+  run bash -c "curl -fsSL '${SRC_ENGINE_INSTALL}' | bash -s -- --prefix /usr/local/bin"
+  [[ $DRY_RUN == 1 || -x $ENGINE_BIN ]] || die '扫描引擎安装失败'
 }
 
-# 探测本机某协议族的出口 IP：4 / 6
-probe_ip() {
-  local fam=$1 out url
-  need_curl
-  for url in "https://api${fam}.ipify.org" "https://ipv${fam}.icanhazip.com"; do
-    out="$(curl -"$fam" -fsS --max-time 6 "$url" 2>/dev/null | tr -d '[:space:]')" || continue
-    if [[ -n $out ]]; then printf '%s' "$out"; return 0; fi
-  done
-  return 1
-}
-
-# 每次扫描都重新询问协议族：不记忆、不沿用上一次的选择
-prompt_family() {
-  local ip4='' ip6='' def=3 choice
-  ip4="$(probe_ip 4 || true)"
-  ip6="$(probe_ip 6 || true)"
-
-  printf '\n    选择本次扫描的协议族（每次都重新询问，不记忆）：\n'
-  printf '      1) IPv4   %s\n' "${ip4:-本机无 IPv4 出口}"
-  printf '      2) IPv6   %s\n' "${ip6:-本机无 IPv6 出口}"
-  printf '      3) 双栈（不限制协议族）\n'
-  if [[ -n $ip4 ]]; then def=1; elif [[ -n $ip6 ]]; then def=2; fi
-  printf '    请选择 [1/2/3]（默认 %s）: ' "$def"
-
-  choice="$(read_ans "$def")"
-  SCAN_FAMILY=''
-  SCAN_ENTRY_IP=''
-  case $choice in
-    1) SCAN_FAMILY='4'; SCAN_ENTRY_IP="$ip4" ;;
-    2) SCAN_FAMILY='6'; SCAN_ENTRY_IP="$ip6" ;;
-    3) SCAN_FAMILY=''; SCAN_ENTRY_IP="${ip4:-$ip6}" ;;
-    *) warn "无效输入：$choice"; return 1 ;;
-  esac
-
-  if [[ -z $SCAN_ENTRY_IP ]]; then
-    warn '所选协议族没有可用出口 IP：仍可按 ASN 前缀扫描，但无法做入口归属校验'
-  fi
-  return 0
-}
-
+# 阶段 4 把交互交给引擎自带面板：判定口径、目标输入、导出都在它自己的菜单里
 stage4() {
-  step '阶段 4 / Reality 伪装目标筛选（扫描引擎）'
-  ensure_reality_checker
+  step '阶段 4 / Reality 伪装域名面板（Reality-ONE）'
+  ensure_reality_one || return 1
 
-  prompt_family || return 0
-
-  local family_flag='' family_text='双栈'
-  case $SCAN_FAMILY in
-    4) family_flag='--ipv4-only'; family_text='IPv4' ;;
-    6) family_flag='--ipv6-only'; family_text='IPv6' ;;
-  esac
-
-  if [[ -z $SCAN_ENTRY_IP ]]; then
-    warn "取不到本机出口 IP，先手动跑：cd ${RC_DIR} && ./reality-checker-main auto <你的VPS_IP> --limit ${SCAN_LIMIT} ${family_flag}"
-    return 0
-  fi
-  ok "本次入口 IP：${SCAN_ENTRY_IP}（${family_text}）"
+  warn '面板没有登录态，边界是你的 SSH 会话；不要挂成公网服务'
+  warn '目标在引擎面板里输入 CIDR / IP / 域名；v1 只扫 IPv4，ASN 自动发现已不再提供'
 
   if [[ $DRY_RUN == 1 ]]; then
-    printf '    [dry] cd %s && ./reality-checker-main auto %s --limit %s %s\n' "$RC_DIR" "$SCAN_ENTRY_IP" "$SCAN_LIMIT" "$family_flag"
-  else
-    ( cd "$RC_DIR" && ./reality-checker-main auto "$SCAN_ENTRY_IP" --limit "$SCAN_LIMIT" $family_flag ) || warn '扫描退出码非 0'
+    printf '    [dry] %s\n' "$ENGINE_BIN"
+    log_record 'stage4 dry'
+    return 0
   fi
-  warn '同 ASN 命中不足时会自动回退同地区（同国家）继续找；IPv6 网段扫得慢，必要时手动加 --threads'
-  warn '从中挑 5 星里握手最低的 2~3 个，配节点前先各自试连'
-  log_record "stage4 ip=${SCAN_ENTRY_IP} limit=${SCAN_LIMIT} family=${SCAN_FAMILY:-both}"
+
+  "$ENGINE_BIN" || warn '扫描引擎退出码非 0'
+  log_record 'stage4'
 }
 
 # ---------------------------------------------------------------- 回滚
@@ -2388,13 +2400,11 @@ menu_settings() {
     step '默认设置'
     printf '  1) SSH 端口        : %s\n' "$SSH_PORT"
     printf '  2) 公钥            : %s\n' "$( [[ -n $SSH_PUBKEY ]] && printf '%s...' "${SSH_PUBKEY:0:32}" || printf '未设置')"
-    printf '  3) 扫描目录        : %s\n' "$RC_DIR"
-    printf '  4) 扫描条数上限    : %s\n' "$SCAN_LIMIT"
-    printf '  5) DRY_RUN 试跑    : %s\n' "$DRY_RUN"
-    printf '  6) 备份保留份数    : %s\n' "$RC_BACKUP_KEEP"
-    printf '  7) SSH 自动回滚    : %s\n' "$( [[ ${RC_SSH_AUTO_ROLLBACK_MIN:-0} -gt 0 ]] && printf '%s 分钟' "$RC_SSH_AUTO_ROLLBACK_MIN" || printf '未启用（0）')"
+    printf '  3) DRY_RUN 试跑    : %s\n' "$DRY_RUN"
+    printf '  4) 备份保留份数    : %s\n' "$RC_BACKUP_KEEP"
+    printf '  5) SSH 自动回滚    : %s\n' "$( [[ ${RC_SSH_AUTO_ROLLBACK_MIN:-0} -gt 0 ]] && printf '%s 分钟' "$RC_SSH_AUTO_ROLLBACK_MIN" || printf '未启用（0）')"
     printf '  0) 返回\n\n'
-    printf '  请选择 [0-7]: '
+    printf '  请选择 [0-5]: '
     choice="$(read_ans 0)"
     case $choice in
       1)
@@ -2426,22 +2436,12 @@ menu_settings() {
         fi
         ;;
       3)
-        printf '    目录: '
-        value="$(read_ans "$RC_DIR")"
-        if [[ -n $value ]]; then RC_DIR="$value"; conf_set RC_DIR "$value"; ok "已保存：$value"; fi
-        ;;
-      4)
-        printf '    条数: '
-        value="$(read_ans "$SCAN_LIMIT")"
-        if [[ $value =~ ^[0-9]+$ ]]; then SCAN_LIMIT="$value"; conf_set SCAN_LIMIT "$value"; ok "已保存：$value"; fi
-        ;;
-      5)
         value="$( [[ $DRY_RUN == 1 ]] && printf 0 || printf 1 )"
         DRY_RUN="$value"
         conf_set DRY_RUN "$value"
         ok "DRY_RUN=$value"
         ;;
-      6)
+      4)
         printf '    保留最近几份备份（0 = 不自动清理）: '
         value="$(read_ans "$RC_BACKUP_KEEP")"
         if [[ $value =~ ^[0-9]+$ ]]; then
@@ -2452,7 +2452,7 @@ menu_settings() {
           warn "无效输入：$value"
         fi
         ;;
-      7)
+      5)
         printf '    改完 SSH 后多少分钟自动回滚（0 = 关闭）: '
         value="$(read_ans "$RC_SSH_AUTO_ROLLBACK_MIN")"
         if [[ $value =~ ^[0-9]+$ ]]; then
@@ -2546,7 +2546,7 @@ menu_main() {
       7) stage3 || true ;;
       8) stage_sb || true ;;
       9) stage4 || true ;;
-      10) step '重装扫描引擎'; ensure_reality_checker || true ;;
+      10) step '重装扫描引擎'; ensure_reality_one || true ;;
       11) menu_settings ;;
       12) update_self --restart || true ;; # 更新成功后 exec 新脚本，避免回到旧面板
       13) view_log ;;
@@ -2579,7 +2579,7 @@ rc —— RC：VPS 聚合运维面板
   score        阶段 2：NQ 测试（NodeQuality）
   tune         阶段 3：TCP 调优（tcpfit）
   sb           体检 8：一键安装 sing-box 面板（singbox-lite）并进入其菜单
-  reality      阶段 4：Reality 伪装目标筛选（每次询问 IPv4/IPv6/双栈）
+  reality      阶段 4：进入 Reality-ONE 伪装域名面板（首次自动安装引擎）
   status       查看各组件状态（含 TCP 拥塞控制算法）
   rollback     回滚 SSH 配置（--yes 跳过确认）
   rollback-cancel  取消排定的 SSH 自动回滚
@@ -2595,7 +2595,7 @@ rc —— RC：VPS 聚合运维面板
 
 环境变量（优先于 /etc/rc-manager/rc.conf）:
   SSH_PORT=30000（目标端口）  SSH_PUBKEY_FILE=/root/k.pub
-  RC_DIR=/root/rc-new  SCAN_LIMIT=10  DRY_RUN=1
+  DRY_RUN=1（只打印不执行）
   RC_BACKUP_KEEP=10（备份保留份数）  RC_SSH_AUTO_ROLLBACK_MIN=0（改 SSH 后 N 分钟自动回滚）
 
 一键安装:
@@ -2613,8 +2613,6 @@ main() {
   esac
 
   _init_vars
-  SCAN_FAMILY=''
-  SCAN_ENTRY_IP=''
 
   case $cmd in
     menu) self_install || warn '自安装失败，本次以内联方式运行（rc 命令可能不可用）'; menu_main ;;
