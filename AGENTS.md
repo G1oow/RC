@@ -4,12 +4,12 @@
 
 ## 项目定位
 
-**RC 是 VPS 聚合运维面板。** 一个 `rc` 面板把新机器的开荒流程串起来：SSH 加固 → 连通体检与 TCP 调优 → REALITY 伪装目标筛选，另有 24h ASN 扫描守护进程。
+**RC 是 VPS 聚合运维面板。** 一个 `rc` 面板把新机器的开荒流程串起来：SSH 加固 → 连通体检与 TCP 调优 → REALITY 伪装域名筛选。
 
-- **RC 不是 RealityChecker 的缩写**。不要用 `RealityChecker` 当项目全称，也不要用 `reality-checker-main` 当示例命令——它是发布产物别名，只出现在脚本与 CI 内部。
-- 面板之外的扫描能力统一叫**「扫描引擎」**（代码与资产里的 `reality-checker` / `reasni` 是历史命名，属于功能路径，不要为了统一措辞去改它）。
+- **RC 不是 RealityChecker 的缩写**。不要用 `RealityChecker` 当项目全称，也不要用 `reality-checker-main` 当示例命令——那是已退役的旧引擎，仓库里不再保留它的代码与产物。
+- 面板之外的扫描能力统一叫**「扫描引擎」**，指上游 [G1oow/Reality-ONE](https://github.com/G1oow/Reality-ONE)（二进制 `reality-one`）。
 - 内置 HTTP API 与 Web 控制台已下线，不要恢复。
-- **引擎统一取上游**：面板（`rc reality` / `10) 重装扫描引擎`）与根目录 `install.sh` 都指向 `G1oow/reality-checker-main`，二进制、`config.yaml`、`data/` 均从上游取；本仓库的 `src/` 与 CI 产物不再作为引擎安装来源，不要改回自有地址。上游只发 Linux 产物，Windows 端脚本已经随上游下线，不要恢复。
+- **引擎统一取上游**：面板（`9) Reality 目标扫描` / `rc reality` / `10) 重装扫描引擎`）与根目录 `install.sh` 都指向 `G1oow/Reality-ONE`，二进制从上游 Release 取、装到 `/usr/local/bin/reality-one`；引擎代码、`config.yaml`、`data/` 都不进本仓库，不要改回自有地址，也不要把引擎重新塞回来。上游只发 Linux（amd64 / arm64）产物。
 
 ## 仓库结构
 
@@ -17,51 +17,46 @@
 |---|---|
 | `rc.sh` | 面板本体。安装为 `/usr/local/bin/rc` 并建 `/usr/local/bin/RC` 软链；配置在 `/etc/rc-manager/rc.conf`（0600），日志 `/var/log/rc-manager.log`，备份 `/root/vps-init-backup` |
 | `vps-init.sh` | 兼容壳，只转发到 `rc.sh`，不放逻辑 |
-| `install.sh` | 引擎安装脚本（仅 Linux），从上游 `G1oow/reality-checker-main` 的 Release 取主程序，装到 `/root/rc-new` |
-| `config.yaml`、`data/` | 引擎配置与内置资产（规则库、GeoIP） |
-| `src/` | Go 扫描引擎：`internal/cmd` 子命令、`internal/core` 扫描与守护调度、`internal/detectors` 协议与伪装判定、`internal/storage` SQLite/PostgreSQL、`src/deploy/systemd` 服务单元 |
-| `src/doc/` | VitePress 文档站（`pnpm docs:dev`） |
+| `install.sh` | 引擎安装脚本（仅 Linux），转发上游 `G1oow/Reality-ONE` 的 `install.sh`，参数原样透传 |
+| `tests/` | 面板脚本自测：SSH 端口与自更新用例，`RC_LIB_ONLY=1` 加载 `rc.sh` 后打桩运行 |
 
 ## 构建与测试
 
-需要 Go 1.26+。**不需要** Node / pnpm 参与构建，只有文档站用 pnpm。
+面板是单文件 Bash 脚本，没有编译步骤，也不需要 Node / pnpm。
 
 ```bash
-cd src
-go build ./...
-go vet ./...
-go test ./...
+bash -n rc.sh vps-init.sh install.sh
+bash tests/ssh_ports_test.sh
+bash tests/update_self_test.sh
 ```
-
-脚本类改动做语法检查：`bash -n rc.sh vps-init.sh install.sh src/scripts/install.sh`。
 
 ## 代码约定
 
-- **Go 子命令**：`flag.NewFlagSet` 解析，注册在 `src/internal/cmd/root.go` 的 switch 里；新增或删除子命令必须同步 `internal/cmd/usage.go` 与「可用命令」列表。
-- **配置键**：新增键要同时改 `internal/types/types.go`、`internal/config/config.go`（默认值与合并逻辑）和 `config.yaml` 的注释示例。
 - **`rc.sh`**：
   - 所有写操作走 `run()`，`DRY_RUN=1` 时只打印不执行；新增系统改动必须保留这个分支。
   - 改 SSH 前必须备份，改完 `sshd -t` 校验，失败自动回滚；不要绕过 `need_root`。
   - 面向用户的文案用中文，路径、命令、标识符保持英文。
-  - 调上游 `install.sh` 装引擎必须带 `RC_NO_PANEL=1`，否则上游在交互终端里会直接进它的 TUI 面板；它还会顺带把 `rcm` 装到 `/usr/local/bin`，卸载引擎时一并清理。
-- **守护进程兼容层**：`daemon` 的 `--port/--host/--token/--no-http` 是让旧 `/etc/default/reasni` 不因未知 flag 崩掉的空操作，不要删。
+  - 装引擎走 `ensure_reality_one`（调上游 `install.sh`，装到 `/usr/local/bin/reality-one`）；阶段 4 只做「确保引擎就绪 + 把终端交给 `reality-one`」，不要在面板里拼引擎命令行参数。
+  - 引擎路径统一走 `engine_bin()`（先看 `/usr/local/bin/reality-one`，再看 `PATH`），配置目录统一走 `engine_config_dir()`（`~/.config/reality-one`），不要在别处硬编码。
+- **旧引擎残留**：`LEGACY_ENGINE_DIR`（`/root/rc-new`）与 `LEGACY_ENGINE_LAUNCHER`（`/usr/local/bin/rcm`）只为从 1.7.0 及更早版本升级上来的机器保留，仅在卸载时清理，新逻辑不要引用。
 
 ## 提交与 PR
 
-- Conventional Commits，摘要用中文、≤50 字、动词开头、不加句号；类型取 `feat|fix|refactor|docs|test|chore|build|ci`。细分规则见 `src/.agent/rules/guidline.md`。
-- 一个 commit 一件事，格式化与功能分开；每个 commit 要能编译通过。
-- 不从本地直接推 `main`：走分支 + PR，合并信息用 merge commit。
-- 版本 tag 形如 `v1.2.3`，push tag 会触发 `.github/workflows/build.yml` 构建三平台产物并发布 Release。
+- Conventional Commits，摘要用中文、≤50 字、动词开头、不加句号；类型取 `feat|fix|refactor|docs|test|chore|build|ci`。
+- 一个 commit 一件事，格式化与功能分开；每个 commit 要能通过上面的脚本检查。
+- 不从本地直接推 `main`：走分支 + PR，合并信息用 merge commit。远端只保留 `main` 与 `dev` 两个分支。
+- 版本 tag 形如 `v1.2.3`，push tag 会触发 `.github/workflows/build.yml`：校验 `RC_VERSION`、跑脚本自测、发布 Release 正文（面板不产二进制资产）。
 
 ### 版本号必须与 tag 同步
 
-仓库里有**两套版本号**，发版时都要对上：
+仓库里只有**一套**需要手改的版本号：
 
 | 版本 | 来源 | 谁负责 |
 |---|---|---|
 | 发布版本 | Git tag `v1.2.5` | 维护者打 tag |
 | 面板版本 | `rc.sh` 里的 `RC_VERSION='…'` | **必须手改**，脚本不会自动跟随 tag |
-| 引擎版本 | CI 从 tag 通过 `-ldflags` 注入 `internal/version.Version` | 自动，无需手改 |
+
+引擎版本由上游 Reality-ONE 自己发布，与面板版本无关。
 
 发版前必须把 `RC_VERSION` 提到本次 tag 的版本号，否则：
 
@@ -91,16 +86,16 @@ go test ./...
 
 改完至少自查对应项：
 
-1. `go build ./...`、`go vet ./...`、`go test ./...` 全绿（Go 改动）。
-2. `bash -n` 通过（脚本改动）；`rc.sh` 的菜单/横幅可单独抽出 heredoc 跑一遍比对。
-3. 对外口径：`grep -n "RealityChecker\|/api/" README.md README.en.md` 应为空；`reality-checker-main` 只能作为上游仓库地址出现，不得当项目名或示例命令。
-4. 文档内链指向真实存在的文件；`config.yaml` 里写的键名与代码一致。
-5. 不提交 `data/*.db`、`src/data/`、`.pi/` 等运行或工具产物。
+1. `bash -n rc.sh vps-init.sh install.sh` 通过；`bash tests/ssh_ports_test.sh`、`bash tests/update_self_test.sh` 全绿。
+2. 引擎接线：`grep -n "reality-checker\|rc-new\|rcm\|RC_DIR\|SCAN_LIMIT" rc.sh install.sh README.md README.en.md` 只应命中 `LEGACY_*` 常量、卸载清理与升级说明。
+3. 对外口径：`grep -n "RealityChecker\|/api/" README.md README.en.md` 应为空。
+4. 文档内链指向真实存在的文件。
+5. 不提交 `.pi/`、`all.json`、`result*.json` 等运行或工具产物。
 6. 发版前：`grep '^RC_VERSION=' rc.sh` 与即将打的 tag 版本号一致。
 
 ## 不要做
 
-- 不要重新引入 `src/web`、`src/internal/server`、`serve` 子命令或任何 HTTP 监听。
-- 不要改 go module 名 `RealityChecker`、发布资产名 `reality-checker-*`、`install.sh` 下载的 `reality-checker-main`（牵动 CI 与已发布资产）。
+- 不要把引擎代码（旧的 `src/`、`config.yaml`、`data/`）重新塞回仓库，也不要恢复 HTTP API / Web 控制台 / `serve` 子命令。
+- 不要改 `install.sh` 指向的上游仓库（`G1oow/Reality-ONE`），也不要恢复 `reality-checker-main` 下载地址。
 - 不要在未确认的情况下重写 git 历史、强推、删除 tag，或执行 `rc.sh` 里会改 SSH / 防火墙的分支。
 - 不要把用户已有的本地改动顺手重构掉。
